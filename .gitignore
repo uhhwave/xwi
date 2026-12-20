@@ -1,0 +1,10 @@
+/target
+/engine/build-win
+/spike-a-result.json
+/dist
+/studio/node_modules
+/studio/src-tauri/target
+/studio/src-tauri/gen
+/artifacts
+/dump
+/xwi-dump.txt

@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en" data-studio-theme="midnight">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>xWI Studio</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body class="friendly">
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="mark" aria-hidden="true">X</div>
+        <div><div class="name">xWI Studio</div><div class="sub">setup builder</div></div>
+      </div>
+      <nav class="nav" aria-label="Workspace">
+        <button type="button" class="nav-item" data-tab="project">
+          <span class="step-num friendly-only" aria-hidden="true">1</span>
+          <span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h10"/></svg></span>
+          <span class="nav-label">Basics</span><kbd>Ctrl+1</kbd>
+        </button>
+        <button type="button" class="nav-item" data-tab="appearance">
+          <span class="step-num friendly-only" aria-hidden="true">2</span>
+          <span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 4v16M4 12h16"/></svg></span>
+          <span class="nav-label">Look &amp; feel</span><kbd>Ctrl+2</kbd>
+        </button>
+        <button type="button" class="nav-item" data-tab="strings">
+          <span class="step-num friendly-only" aria-hidden="true">3</span>
+          <span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 18l4-12 4 12M6.5 14h5M15 18v-8m3 8V6"/></svg></span>
+          <span class="nav-label">Text</span><kbd>Ctrl+3</kbd>
+        </button>
+        <button type="button" class="nav-item" data-tab="scenes">
+          <span class="step-num friendly-only" aria-hidden="true">4</span>
+          <span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 10h16M10 10v10"/></svg></span>
+          <span class="nav-label">Screens</span><kbd>Ctrl+4</kbd>
+        </button>
+        <button type="button" class="nav-item" data-tab="build">
+          <span class="step-num friendly-only" aria-hidden="true">5</span>
+          <span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 7l5 5-5 5M12 17h7"/></svg></span>
+          <span class="nav-label">Build &amp; test</span><kbd>Ctrl+5</kbd>
+        </button>
+      </nav>
+
+      <div class="studio-prefs" aria-label="Studio preferences">
+        <div class="prefs-row">
+          <span class="prefs-label">App look</span>
+          <div class="theme-dots" role="group" aria-label="Studio theme">
+            <button type="button" class="theme-dot" data-studio-theme="midnight" aria-label="Midnight theme" aria-pressed="true"></button>
+            <button type="button" class="theme-dot" data-studio-theme="daylight" aria-label="Daylight theme" aria-pressed="false"></button>
+            <button type="button" class="theme-dot" data-studio-theme="blossom" aria-label="Blossom theme" aria-pressed="false"></button>
+            <button type="button" class="theme-dot" data-studio-theme="forest" aria-label="Forest theme" aria-pressed="false"></button>
+          </div>
+        </div>
+        <div class="prefs-row">
+          <span class="prefs-label">Mode</span>
+          <div class="seg mini-seg" role="group" aria-label="Editing mode">
+            <button type="button" class="mode-btn" data-mode="friendly" aria-pressed="true" title="Plain-language labels and fewer technical controls">Friendly</button>
+            <button type="button" class="mode-btn" data-mode="expert" aria-pressed="false" title="Show raw TOML keys and every advanced control">Expert</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="project-card" id="projectCard">
+        <div class="pc-label">No project open</div>
+        <div class="pc-path">Create a new installer or open a folder that has <span class="mono">xwi.toml</span>.</div>
+      </div>
+      <div class="foot">xWI v1 &middot; native installer workshop</div>
+    </aside>
+    <div class="workspace">
+      <header class="topbar">
+        <button type="button" class="project-chip" id="openBtn" title="Open project folder (Ctrl+O)" aria-label="Open project folder">
+          <span class="chip-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></span>
+          <span class="chip-text">
+            <span class="chip-name" id="projectName">Open project</span>
+            <span class="chip-path mono" id="projectPath"></span>
+          </span>
+        </button>
+        <span class="dirty-badge" id="dirtyBadge" hidden>Unsaved changes</span>
+        <div class="row topbar-history">
+          <button type="button" class="btn tiny ghost" id="undoBtn" disabled title="Undo (Ctrl+Z)" aria-label="Undo">Undo</button>
+          <button type="button" class="btn tiny ghost" id="redoBtn" disabled title="Redo (Ctrl+Y)" aria-label="Redo">Redo</button>
+        </div>
+        <div class="spacer"></div>
+        <span class="status-pill" id="validationPill" role="status" aria-live="polite">No project</span>
+        <button type="button" class="btn tiny ghost" id="shortcutsBtn" title="Keyboard shortcuts" aria-label="Keyboard shortcuts">?</button>
+        <button type="button" class="btn primary" id="saveBtn" disabled title="Save (Ctrl+S)">Save <kbd>Ctrl+S</kbd></button>
+      </header>
+      <div id="validationBanner" class="validation-banner" role="alert" hidden></div>
+      <main id="content" tabindex="-1"></main>
+    </div>
+    <div id="toasts" class="toasts" aria-live="polite"></div>
+    <div id="modal-root"></div>
+  </div>
+  <script src="config.js"></script>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

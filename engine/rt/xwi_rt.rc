@@ -1,0 +1,13 @@
+#include <windows.h>
+
+// Patched by `xwi build` before signing. The placeholder plan is deliberately
+// not a valid plan; the runtime falls back to --plan for development.
+XWI_MODE RCDATA
+BEGIN
+  "install"
+END
+
+XWI_PLAN RCDATA
+BEGIN
+  "XWIPLAN-dev", 0
+END

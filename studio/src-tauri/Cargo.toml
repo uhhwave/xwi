@@ -1,0 +1,23 @@
+[package]
+name = "xwi-studio-app"
+version = "0.1.0"
+description = "xWI Studio desktop shell (Tauri)"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+
+[workspace]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1"
+base64 = "0.22"
+tempfile = "3"
+rfd = { version = "0.18", default-features = false, features = ["common-controls-v6"] }
+png = "0.17"
+xwi-format = { path = "../../crates/xwi-format" }

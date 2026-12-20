@@ -1,0 +1,34 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  rust:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Format library + CLI tests
+        run: cargo test --workspace
+      - name: Golden selftest with the committed stub
+        run: .\stubs\stub-x64.exe --selftest specs\golden
+      - name: End-to-end round trip + reliability suite
+        run: cargo run -q -p xwi -- test --manifest specs\golden\sample\xwi.toml
+
+  visual:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build CLI
+        run: cargo build -q -p xwi
+      - name: Deterministic snapshot pixel diff
+        run: pwsh -NoProfile -File scripts\visual-regression.ps1
+      - name: Upload visual diff artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: visual-diffs
+          path: artifacts/visual

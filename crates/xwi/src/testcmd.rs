@@ -1,0 +1,1185 @@
+//! `xwi test` — build an unsigned fixture installer, install it into a
+//! sandboxed root, assert the installed tree and journal, uninstall it, and
+//! assert the tree is clean (`specs/cli.md`).
+
+use std::path::Path;
+use std::process::Command;
+use std::time::{Duration, Instant, SystemTime};
+
+use xwi_format::compile::{PayloadScan, compile, load_project, scan_payload};
+use xwi_format::dat::UninstallData;
+use xwi_format::manifest::LocationName;
+
+use crate::devcmd::{map_format, resolve_stub};
+use crate::{
+    BuildArgs, CliError, CliResult, EXIT_BUILD, EXIT_TEST_ARTIFACTS, EXIT_TEST_ASSERT,
+    EXIT_VALIDATION,
+};
+
+const SELF_DELETE_WAIT: Duration = Duration::from_secs(12);
+
+fn assert_fail(message: impl Into<String>) -> CliError {
+    CliError::new(EXIT_TEST_ASSERT, message)
+}
+
+fn artifacts_fail(message: impl Into<String>) -> CliError {
+    CliError::new(EXIT_TEST_ARTIFACTS, message)
+}
+
+fn location_dir(location: LocationName) -> &'static str {
+    match location {
+        LocationName::Desktop => "desktop",
+        LocationName::StartMenu => "start-menu",
+        LocationName::Startup => "startup",
+    }
+}
+
+/// Query only this test's sandbox subtree. A dev preview or another sandbox
+/// run using a different `--root` has a different key and must never make the
+/// test think its uninstaller left something behind.
+fn sandbox_registry(root: &Path, app_id: &str) -> Option<String> {
+    let key = crate::devcmd::sandbox_registry_key(root);
+    let full = format!(r"HKCU\Software\xwi-sandbox\{key}");
+    let output = Command::new("reg.exe")
+        .args(["query", &full, "/s"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    text.contains(app_id).then(|| text.into_owned())
+}
+
+fn read_log_preview(path: &Path) -> String {
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let tail: Vec<&str> = text.lines().rev().take(12).collect();
+    tail.into_iter().rev().collect::<Vec<_>>().join(" | ")
+}
+
+fn run_case(
+    label: &str,
+    setup: &Path,
+    manifest: &xwi_format::manifest::Manifest,
+    payload: &PayloadScan,
+    all_users: bool,
+    temp: &Path,
+) -> CliResult<()> {
+    let root = temp.join(format!("root-{label}"));
+    std::fs::create_dir_all(&root)
+        .map_err(|e| assert_fail(format!("{label}: creating `{}`: {e}", root.display())))?;
+    let log = temp.join(format!("{label}.log"));
+
+    // ---- Install silently into the sandbox -------------------------------
+    let mut install_cmd = Command::new(setup);
+    install_cmd
+        .arg("/S")
+        .arg("--root")
+        .arg(&root)
+        .arg(format!("/LOG={}", log.display()));
+    if all_users {
+        install_cmd.arg("/ALLUSERS");
+    }
+    let output = install_cmd
+        .output()
+        .map_err(|e| assert_fail(format!("{label}: cannot start setup: {e}")))?;
+    if !output.status.success() {
+        return Err(assert_fail(format!(
+            "{label}: install exited with {:?}\nlog: {}",
+            output.status.code(),
+            read_log_preview(&log)
+        )));
+    }
+
+    let install_dir = root.join("install");
+    for file in &payload.files {
+        let dest = install_dir.join(file.path.replace('/', "\\"));
+        let installed = std::fs::read(&dest).map_err(|e| {
+            assert_fail(format!(
+                "{label}: installed file `{}` missing: {e}",
+                file.path
+            ))
+        })?;
+        let expected = std::fs::read(&file.abs_path)
+            .map_err(|e| assert_fail(format!("{label}: reading payload `{}`: {e}", file.path)))?;
+        if installed != expected {
+            return Err(assert_fail(format!(
+                "{label}: installed file `{}` differs from payload",
+                file.path
+            )));
+        }
+    }
+    for required in ["unins000.exe", "unins000.dat"] {
+        if !install_dir.join(required).is_file() {
+            return Err(assert_fail(format!(
+                "{label}: `{required}` was not installed"
+            )));
+        }
+    }
+
+    let dat_bytes = std::fs::read(install_dir.join("unins000.dat"))
+        .map_err(|e| assert_fail(format!("{label}: reading unins000.dat: {e}")))?;
+    let dat = UninstallData::decode(&dat_bytes)
+        .map_err(|e| assert_fail(format!("{label}: unins000.dat does not decode: {e}")))?;
+    if !dat.committed {
+        return Err(assert_fail(format!(
+            "{label}: unins000.dat is not committed"
+        )));
+    }
+    if dat.journal.entries.is_empty() {
+        return Err(assert_fail(format!(
+            "{label}: unins000.dat journal is empty; nothing could be uninstalled"
+        )));
+    }
+    let expected_scope = if all_users {
+        xwi_format::plan::Scope::Machine
+    } else {
+        xwi_format::plan::Scope::PerUser
+    };
+    if dat.options.scope != expected_scope {
+        return Err(assert_fail(format!(
+            "{label}: journal scope {:?}, expected {:?}",
+            dat.options.scope, expected_scope
+        )));
+    }
+    let expected_location = install_dir.to_string_lossy();
+    if dat.arp.install_location.to_lowercase() != expected_location.to_lowercase() {
+        return Err(assert_fail(format!(
+            "{label}: ARP InstallLocation `{}` != `{}`",
+            dat.arp.install_location, expected_location
+        )));
+    }
+    if dat.arp.display_name != manifest.app.name || dat.arp.version != manifest.app.version {
+        return Err(assert_fail(format!(
+            "{label}: ARP metadata mismatch ({} {})",
+            dat.arp.display_name, dat.arp.version
+        )));
+    }
+    if dat.overrides.theme_tokens.is_empty() || dat.overrides.strings.is_empty() {
+        return Err(assert_fail(format!(
+            "{label}: uninstaller overrides (theme/strings) were not recorded"
+        )));
+    }
+    // Uninstaller labels must be present and the table sorted: the runtime
+    // looks strings up with a binary search, so unsorted appended keys are
+    // silently invisible.
+    let ids: Vec<u32> = dat.overrides.strings.iter().map(|(id, _)| *id).collect();
+    let mut sorted_ids = ids.clone();
+    sorted_ids.sort_unstable();
+    if ids != sorted_ids {
+        return Err(assert_fail(format!(
+            "{label}: uninstaller override strings are not sorted by id"
+        )));
+    }
+    let lookup = |key: &str| -> Option<&str> {
+        let id = xwi_format::plan::string_id(key);
+        dat.overrides
+            .strings
+            .binary_search_by_key(&id, |(i, _)| *i)
+            .ok()
+            .map(|i| dat.overrides.strings[i].1.as_str())
+    };
+    for key in [
+        "uninstall.title",
+        "uninstall.body",
+        "uninstall.confirm",
+        "uninstall.incomplete",
+        "uninstall.progress",
+        "uninstall.done.title",
+        "uninstall.done.body",
+        "failure.title",
+        "failure.body",
+        "failure.retry",
+        "failure.close",
+        "progress.stage.preparing",
+        "progress.stage.extracting",
+        "progress.stage.finishing",
+        "progress.stage.rolling_back",
+        "progress.percent",
+    ] {
+        let Some(text) = lookup(key) else {
+            return Err(assert_fail(format!(
+                "{label}: uninstaller string `{key}` is missing from unins000.dat"
+            )));
+        };
+        if text.trim().is_empty() {
+            return Err(assert_fail(format!(
+                "{label}: uninstaller string `{key}` is empty"
+            )));
+        }
+    }
+    // v2 required theme tokens (light/dark variants, type sizes, layout,
+    // components) must reach the uninstaller alongside the v1 palette tokens.
+    // Tags 36-39 are optional motion/branding extras and are omitted here
+    // because the fixture theme uses the defaults.
+    for tag in 1..=35u16 {
+        if !dat.overrides.theme_tokens.iter().any(|(t, _)| *t == tag) {
+            return Err(assert_fail(format!(
+                "{label}: theme token tag {tag} is missing from unins000.dat"
+            )));
+        }
+    }
+
+    for shortcut in &manifest.shortcuts {
+        let path = root
+            .join("shortcuts")
+            .join(location_dir(shortcut.location))
+            .join(format!("{}.lnk", shortcut.name));
+        if !path.is_file() {
+            return Err(assert_fail(format!(
+                "{label}: shortcut `{}` was not created",
+                path.display()
+            )));
+        }
+    }
+
+    if sandbox_registry(&root, &manifest.app.id).is_none() {
+        return Err(assert_fail(format!(
+            "{label}: sandboxed ARP entry for `{}` not found under HKCU\\Software\\xwi-sandbox\\{}",
+            manifest.app.id,
+            crate::devcmd::sandbox_registry_key(&root)
+        )));
+    }
+
+    // ---- Uninstall silently from the sandbox ------------------------------
+    let uninstaller = install_dir.join("unins000.exe");
+    let mut uninstall_cmd = Command::new(&uninstaller);
+    uninstall_cmd
+        .arg("/S")
+        .arg("--root")
+        .arg(&root)
+        .arg("--no-shell");
+    let output = uninstall_cmd
+        .output()
+        .map_err(|e| assert_fail(format!("{label}: cannot start uninstaller: {e}")))?;
+    if !output.status.success() {
+        return Err(assert_fail(format!(
+            "{label}: uninstall exited with {:?}\nlog: {}",
+            output.status.code(),
+            read_log_preview(&log)
+        )));
+    }
+
+    // The uninstaller removes itself asynchronously after exiting.
+    let deadline = Instant::now() + SELF_DELETE_WAIT;
+    let clean = || {
+        !root.join("install").exists()
+            && !root.join("shortcuts").exists()
+            && sandbox_registry(&root, &manifest.app.id).is_none()
+    };
+    while !clean() {
+        if Instant::now() >= deadline {
+            let mut leftovers = Vec::new();
+            if root.join("install").exists() {
+                leftovers.push("install/".to_string());
+                if let Ok(entries) = std::fs::read_dir(root.join("install")) {
+                    for entry in entries.flatten() {
+                        leftovers.push(format!("install/{}", entry.file_name().to_string_lossy()));
+                    }
+                }
+            }
+            if root.join("shortcuts").exists() {
+                leftovers.push("shortcuts/".to_string());
+            }
+            if sandbox_registry(&root, &manifest.app.id).is_some() {
+                leftovers.push(format!(
+                    "HKCU\\Software\\xwi-sandbox\\{}",
+                    crate::devcmd::sandbox_registry_key(&root)
+                ));
+            }
+            return Err(artifacts_fail(format!(
+                "{label}: uninstall left artifacts behind: {}",
+                leftovers.join(", ")
+            )));
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    Ok(())
+}
+
+fn sandbox_key(root: &Path) -> String {
+    format!(
+        r"HKCU\Software\xwi-sandbox\{}",
+        crate::devcmd::sandbox_registry_key(root)
+    )
+}
+
+fn registry_dump(root: &Path) -> Option<String> {
+    let output = Command::new("reg.exe")
+        .args(["query", &sandbox_key(root), "/s"])
+        .output()
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn count_files_with_ext(dir: &Path, ext: &str) -> usize {
+    let mut count = 0;
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                count += count_files_with_ext(&path, ext);
+            } else if path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case(ext))
+            {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
+fn temp_leftovers(dir: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                found.extend(temp_leftovers(&path));
+            } else if path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.contains(".xwi-tmp-") || n.contains(".xwi-bak-"))
+            {
+                found.push(path.display().to_string());
+            }
+        }
+    }
+    found
+}
+
+fn wait_clean(root: &Path, manifest: &xwi_format::manifest::Manifest, label: &str) -> CliResult<()> {
+    let deadline = Instant::now() + SELF_DELETE_WAIT;
+    loop {
+        let clean = !root.join("install").exists()
+            && !root.join("shortcuts").exists()
+            && sandbox_registry(root, &manifest.app.id).is_none();
+        if clean {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            let mut leftovers = Vec::new();
+            if root.join("install").exists() {
+                leftovers.push("install/".to_string());
+            }
+            if root.join("shortcuts").exists() {
+                leftovers.push("shortcuts/".to_string());
+            }
+            if sandbox_registry(root, &manifest.app.id).is_some() {
+                leftovers.push(sandbox_key(root));
+            }
+            return Err(artifacts_fail(format!(
+                "{label}: uninstall left artifacts behind: {}",
+                leftovers.join(", ")
+            )));
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+}
+
+fn verify_installed_tree(
+    label: &str,
+    install_dir: &Path,
+    payload: &PayloadScan,
+) -> CliResult<()> {
+    for file in &payload.files {
+        let dest = install_dir.join(file.path.replace('/', "\\"));
+        let installed = std::fs::read(&dest)
+            .map_err(|e| assert_fail(format!("{label}: installed file `{}` missing: {e}", file.path)))?;
+        let expected = std::fs::read(&file.abs_path)
+            .map_err(|e| assert_fail(format!("{label}: reading payload `{}`: {e}", file.path)))?;
+        if installed != expected {
+            return Err(assert_fail(format!(
+                "{label}: installed file `{}` differs from payload",
+                file.path
+            )));
+        }
+    }
+    for required in ["unins000.exe", "unins000.dat"] {
+        if !install_dir.join(required).is_file() {
+            return Err(assert_fail(format!(
+                "{label}: `{required}` was not installed"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Cancel/rollback, preflight, reinstall/update, uninstall cancel/resume and
+/// incomplete-journal recovery checks driven through the real stub in sandbox
+/// mode (`--root`). Each case asserts both the filesystem and the sandbox
+/// registry, and every root is under `temp` so nothing touches the real system.
+fn reliability_tests(
+    setup: &Path,
+    manifest: &xwi_format::manifest::Manifest,
+    payload: &PayloadScan,
+    ops_count: usize,
+    temp: &Path,
+) -> CliResult<()> {
+    let app_id = manifest.app.id.as_str();
+    let setup_args = |root: &Path, log: &Path, extra: &[String]| -> Vec<String> {
+        let mut args = vec![
+            "/S".to_string(),
+            "--root".to_string(),
+            root.display().to_string(),
+            format!("/LOG={}", log.display()),
+        ];
+        args.extend(extra.iter().cloned());
+        args
+    };
+
+    // ---- 1. Cancel at each progress step: rollback leaves nothing behind ----
+    let max_cancel = ops_count.clamp(1, 9);
+    for n in 1..=max_cancel {
+        let label = format!("reliability: cancel install after step {n}");
+        let root = temp.join(format!("rel-cancel-{n}"));
+        let log = temp.join(format!("rel-cancel-{n}.log"));
+        let out = Command::new(setup)
+            .args(setup_args(
+                &root,
+                &log,
+                &["--cancel-after-progress".to_string(), n.to_string()],
+            ))
+            .output()
+            .map_err(|e| assert_fail(format!("{label}: cannot start setup: {e}")))?;
+        if out.status.code() != Some(1602) {
+            return Err(assert_fail(format!(
+                "{label}: exited with {:?}, expected 1602\nlog: {}",
+                out.status.code(),
+                read_log_preview(&log)
+            )));
+        }
+        if root.join("install").exists()
+            || root.join("shortcuts").exists()
+            || sandbox_registry(&root, app_id).is_some()
+        {
+            return Err(assert_fail(format!(
+                "{label}: rollback left files, shortcuts or the sandbox registry key behind"
+            )));
+        }
+        let stray = temp_leftovers(&root);
+        if !stray.is_empty() {
+            return Err(assert_fail(format!(
+                "{label}: rollback left temporary files: {}",
+                stray.join(", ")
+            )));
+        }
+    }
+
+    // ---- 2. Preflight rejects a path that is a file before any writes ------
+    {
+        let label = "reliability: preflight conflict";
+        let root = temp.join("rel-preflight");
+        std::fs::create_dir_all(&root)
+            .map_err(|e| assert_fail(format!("{label}: creating `{}`: {e}", root.display())))?;
+        std::fs::write(root.join("install"), b"not a folder")
+            .map_err(|e| assert_fail(format!("{label}: creating conflicting file: {e}")))?;
+        let log = temp.join("rel-preflight.log");
+        let out = Command::new(setup)
+            .args(setup_args(&root, &log, &[]))
+            .output()
+            .map_err(|e| assert_fail(format!("{label}: cannot start setup: {e}")))?;
+        if out.status.code() != Some(1603) {
+            return Err(assert_fail(format!(
+                "{label}: exited with {:?}, expected 1603\nlog: {}",
+                out.status.code(),
+                read_log_preview(&log)
+            )));
+        }
+        let text = std::fs::read_to_string(&log).unwrap_or_default();
+        if !text.contains("preflight") {
+            return Err(assert_fail(format!(
+                "{label}: log does not mention preflight:\n{}",
+                read_log_preview(&log)
+            )));
+        }
+        if !root.join("install").is_file()
+            || root.join("shortcuts").exists()
+            || sandbox_registry(&root, app_id).is_some()
+        {
+            return Err(assert_fail(format!(
+                "{label}: rejection modified the conflicting path or wrote registry/shortcuts"
+            )));
+        }
+    }
+
+    // ---- 3. Reinstall/update twice: one shortcut set, one ARP entry, URLs ----
+    {
+        let label = "reliability: reinstall";
+        let root = temp.join("rel-reinstall");
+        let log = temp.join("rel-reinstall.log");
+        for pass in 1..=2 {
+            let out = Command::new(setup)
+                .args(setup_args(&root, &log, &[]))
+                .output()
+                .map_err(|e| assert_fail(format!("{label} pass {pass}: cannot start setup: {e}")))?;
+            if !out.status.success() {
+                return Err(assert_fail(format!(
+                    "{label} pass {pass}: exited with {:?}\nlog: {}",
+                    out.status.code(),
+                    read_log_preview(&log)
+                )));
+            }
+            verify_installed_tree(label, &root.join("install"), payload)?;
+        }
+        for shortcut in &manifest.shortcuts {
+            let path = root
+                .join("shortcuts")
+                .join(location_dir(shortcut.location))
+                .join(format!("{}.lnk", shortcut.name));
+            if !path.is_file() {
+                return Err(assert_fail(format!(
+                    "{label}: shortcut `{}` is missing after the second install",
+                    path.display()
+                )));
+            }
+        }
+        let lnk_count = count_files_with_ext(&root.join("shortcuts"), "lnk");
+        if lnk_count != manifest.shortcuts.len() {
+            return Err(assert_fail(format!(
+                "{label}: expected {} shortcut(s), found {lnk_count} after reinstalling",
+                manifest.shortcuts.len()
+            )));
+        }
+        let dump = registry_dump(&root)
+            .ok_or_else(|| assert_fail(format!("{label}: sandbox ARP registry key is missing")))?;
+        if dump.matches("DisplayName").count() != 1 {
+            return Err(assert_fail(format!(
+                "{label}: expected one ARP entry, registry dump:\n{dump}"
+            )));
+        }
+        for value in ["EstimatedSize", "InstallDate"] {
+            if !dump.lines().any(|l| l.trim_start().starts_with(value)) {
+                return Err(assert_fail(format!(
+                    "{label}: ARP value `{value}` is missing:\n{dump}"
+                )));
+            }
+        }
+        let install_date = dump
+            .lines()
+            .find(|l| l.trim_start().starts_with("InstallDate"))
+            .and_then(|l| l.split_whitespace().last())
+            .unwrap_or("");
+        if install_date.len() != 8 || !install_date.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(assert_fail(format!(
+                "{label}: InstallDate `{install_date}` is not YYYYMMDD"
+            )));
+        }
+        for (value, url, expected) in [
+            ("URLInfoAbout", manifest.app.url.as_str(), "URLInfoAbout"),
+            ("HelpLink", manifest.app.help_url.as_str(), "HelpLink"),
+        ] {
+            let line = dump.lines().find(|l| l.trim_start().starts_with(value));
+            match (url.is_empty(), line) {
+                (true, None) => {}
+                (true, Some(_)) => {
+                    return Err(assert_fail(format!(
+                        "{label}: ARP `{expected}` should be omitted when unset"
+                    )));
+                }
+                (false, Some(line)) if line.contains(url) => {}
+                _ => {
+                    return Err(assert_fail(format!(
+                        "{label}: ARP `{expected}` does not contain `{url}`:\n{dump}"
+                    )));
+                }
+            }
+        }
+
+        let uninstaller = root.join("install").join("unins000.exe");
+        let out = Command::new(&uninstaller)
+            .args(["/S", "--root"])
+            .arg(&root)
+            .arg("--no-shell")
+            .output()
+            .map_err(|e| assert_fail(format!("{label}: cannot start uninstaller: {e}")))?;
+        if !out.status.success() {
+            return Err(assert_fail(format!(
+                "{label}: uninstall exited with {:?}\nlog: {}",
+                out.status.code(),
+                read_log_preview(&log)
+            )));
+        }
+        wait_clean(&root, manifest, label)?;
+    }
+
+    // ---- 4. Cancel uninstall, then resume and finish cleanly -----------------
+    for n in [1usize, 2] {
+        let label = format!("reliability: cancel uninstall after step {n}");
+        let root = temp.join(format!("rel-un-cancel-{n}"));
+        let log = temp.join(format!("rel-un-cancel-{n}.log"));
+        let out = Command::new(setup)
+            .args(setup_args(&root, &log, &[]))
+            .output()
+            .map_err(|e| assert_fail(format!("{label}: cannot start setup: {e}")))?;
+        if !out.status.success() {
+            return Err(assert_fail(format!(
+                "{label}: install exited with {:?}\nlog: {}",
+                out.status.code(),
+                read_log_preview(&log)
+            )));
+        }
+        let uninstaller = root.join("install").join("unins000.exe");
+        let out = Command::new(&uninstaller)
+            .args(["/S", "--root"])
+            .arg(&root)
+            .arg("--no-shell")
+            .arg("--cancel-after-progress")
+            .arg(n.to_string())
+            .arg(format!("/LOG={}", log.display()))
+            .output()
+            .map_err(|e| assert_fail(format!("{label}: cannot start uninstaller: {e}")))?;
+        if out.status.code() != Some(1602) {
+            return Err(assert_fail(format!(
+                "{label}: exited with {:?}, expected 1602\nlog: {}",
+                out.status.code(),
+                read_log_preview(&log)
+            )));
+        }
+        if !root.join("install").exists() {
+            return Err(assert_fail(format!(
+                "{label}: cancelled uninstall removed the install tree unexpectedly"
+            )));
+        }
+        if !uninstaller.is_file() {
+            return Err(assert_fail(format!(
+                "{label}: uninstaller disappeared after cancelling"
+            )));
+        }
+        // Resuming the uninstaller must tolerate already-removed entries and
+        // finish the job, including the sandbox registry cleanup.
+        let out = Command::new(&uninstaller)
+            .args(["/S", "--root"])
+            .arg(&root)
+            .arg("--no-shell")
+            .arg(format!("/LOG={}", log.display()))
+            .output()
+            .map_err(|e| assert_fail(format!("{label}: cannot resume uninstaller: {e}")))?;
+        if !out.status.success() {
+            return Err(assert_fail(format!(
+                "{label}: resume exited with {:?}\nlog: {}",
+                out.status.code(),
+                read_log_preview(&log)
+            )));
+        }
+        wait_clean(&root, manifest, &label)?;
+    }
+
+    // ---- 5. Abrupt exit leaves an uncommitted journal; uninstaller rolls back ----
+    {
+        let label = "reliability: incomplete journal rollback";
+        let root = temp.join("rel-incomplete");
+        let log = temp.join("rel-incomplete.log");
+        // Progress reports: 1 preparing + one per op + 1 finishing. Crashing on
+        // the finishing report leaves every op applied but ARP/commit pending.
+        let limit = ops_count + 2;
+        let out = Command::new(setup)
+            .args(setup_args(
+                &root,
+                &log,
+                &["--crash-after-progress".to_string(), limit.to_string()],
+            ))
+            .output()
+            .map_err(|e| assert_fail(format!("{label}: cannot start setup: {e}")))?;
+        if out.status.success() {
+            return Err(assert_fail(format!(
+                "{label}: crash hook exited successfully"
+            )));
+        }
+        let install_dir = root.join("install");
+        let dat_path = install_dir.join("unins000.dat");
+        let bytes = std::fs::read(&dat_path)
+            .map_err(|e| assert_fail(format!("{label}: uncommitted unins000.dat missing: {e}")))?;
+        let dat = UninstallData::decode(&bytes)
+            .map_err(|e| assert_fail(format!("{label}: unins000.dat does not decode: {e}")))?;
+        if dat.committed {
+            return Err(assert_fail(format!(
+                "{label}: journal was committed before the crash"
+            )));
+        }
+        if dat.journal.entries.is_empty() {
+            return Err(assert_fail(format!(
+                "{label}: uncommitted journal is empty; nothing to roll back"
+            )));
+        }
+        let uninstaller = install_dir.join("unins000.exe");
+        if !uninstaller.is_file() {
+            return Err(assert_fail(format!(
+                "{label}: unins000.exe was not on disk for the recovery run"
+            )));
+        }
+        let out = Command::new(&uninstaller)
+            .args(["/S", "--root"])
+            .arg(&root)
+            .arg("--no-shell")
+            .arg(format!("/LOG={}", log.display()))
+            .output()
+            .map_err(|e| assert_fail(format!("{label}: cannot start uninstaller: {e}")))?;
+        if !out.status.success() {
+            return Err(assert_fail(format!(
+                "{label}: recovery uninstall exited with {:?}\nlog: {}",
+                out.status.code(),
+                read_log_preview(&log)
+            )));
+        }
+        let text = std::fs::read_to_string(&log).unwrap_or_default();
+        if !text.contains("incomplete") {
+            return Err(assert_fail(format!(
+                "{label}: log does not mention the incomplete journal:\n{}",
+                read_log_preview(&log)
+            )));
+        }
+        wait_clean(&root, manifest, label)?;
+    }
+
+    // ---- 6. Upgrade backs up replaced files and restores them on rollback ----
+    {
+        let label = "reliability: upgrade rollback restores v1";
+        let root = temp.join("rel-upgrade");
+        let log = temp.join("rel-upgrade.log");
+        let out = Command::new(setup)
+            .args(setup_args(&root, &log, &[]))
+            .output()
+            .map_err(|e| assert_fail(format!("{label}: cannot start setup: {e}")))?;
+        if !out.status.success() {
+            return Err(assert_fail(format!(
+                "{label}: v1 install exited with {:?}\nlog: {}",
+                out.status.code(),
+                read_log_preview(&log)
+            )));
+        }
+        let install_dir = root.join("install");
+        let app = install_dir.join("AcmeStudio.exe");
+        let marker = b"previous-version-marker\n".repeat(64);
+        std::fs::write(&app, &marker)
+            .map_err(|e| assert_fail(format!("{label}: writing marker: {e}")))?;
+
+        // Crash on the finishing report: every payload file was replaced and
+        // the journal still carries the restore entries and backups.
+        let limit = ops_count + 2;
+        let out = Command::new(setup)
+            .args(setup_args(
+                &root,
+                &log,
+                &["--crash-after-progress".to_string(), limit.to_string()],
+            ))
+            .output()
+            .map_err(|e| assert_fail(format!("{label}: cannot start setup: {e}")))?;
+        if out.status.success() {
+            return Err(assert_fail(format!(
+                "{label}: crash hook exited successfully"
+            )));
+        }
+        let dat_path = install_dir.join("unins000.dat");
+        let bytes = std::fs::read(&dat_path)
+            .map_err(|e| assert_fail(format!("{label}: uncommitted dat missing: {e}")))?;
+        let dat = UninstallData::decode(&bytes)
+            .map_err(|e| assert_fail(format!("{label}: dat does not decode: {e}")))?;
+        if dat.committed {
+            return Err(assert_fail(format!("{label}: dat committed before crash")));
+        }
+        let restore = dat.journal.entries.iter().find_map(|e| match e {
+            xwi_format::dat::JournalEntry::Restore { path, backup }
+                if path.to_lowercase().ends_with("acmestudio.exe") =>
+            {
+                Some(backup.clone())
+            }
+            _ => None,
+        });
+        let Some(backup) = restore else {
+            return Err(assert_fail(format!(
+                "{label}: journal has no restore entry for AcmeStudio.exe"
+            )));
+        };
+        if !std::path::Path::new(&backup).is_file() {
+            return Err(assert_fail(format!(
+                "{label}: backup file `{backup}` was not kept while uncommitted"
+            )));
+        }
+
+        let uninstaller = install_dir.join("unins000.exe");
+        let out = Command::new(&uninstaller)
+            .args(["/S", "--root"])
+            .arg(&root)
+            .arg("--no-shell")
+            .arg(format!("/LOG={}", log.display()))
+            .output()
+            .map_err(|e| assert_fail(format!("{label}: cannot start recovery uninstaller: {e}")))?;
+        if !out.status.success() {
+            return Err(assert_fail(format!(
+                "{label}: recovery exited with {:?}\nlog: {}",
+                out.status.code(),
+                read_log_preview(&log)
+            )));
+        }
+        let restored = std::fs::read(&app)
+            .map_err(|e| assert_fail(format!("{label}: restored app missing: {e}")))?;
+        if restored != marker {
+            return Err(assert_fail(format!(
+                "{label}: AcmeStudio.exe was not restored to the previous contents"
+            )));
+        }
+        for file in &payload.files {
+            if file.path == "AcmeStudio.exe" {
+                continue;
+            }
+            let dest = install_dir.join(file.path.replace('/', "\\"));
+            let expected = std::fs::read(&file.abs_path).unwrap_or_default();
+            if std::fs::read(&dest).unwrap_or_default() != expected {
+                return Err(assert_fail(format!(
+                    "{label}: v1 file `{}` is not intact after rollback",
+                    file.path
+                )));
+            }
+        }
+        let restored_dat = std::fs::read(&dat_path)
+            .map_err(|e| assert_fail(format!("{label}: old dat was not restored: {e}")))?;
+        let restored_dat = UninstallData::decode(&restored_dat)
+            .map_err(|e| assert_fail(format!("{label}: restored dat does not decode: {e}")))?;
+        if !restored_dat.committed {
+            return Err(assert_fail(format!(
+                "{label}: restored dat is not the committed v1 journal"
+            )));
+        }
+        for shortcut in &manifest.shortcuts {
+            let path = root
+                .join("shortcuts")
+                .join(location_dir(shortcut.location))
+                .join(format!("{}.lnk", shortcut.name));
+            if !path.is_file() {
+                return Err(assert_fail(format!(
+                    "{label}: v1 shortcut `{}` was not restored",
+                    path.display()
+                )));
+            }
+        }
+        let stray = temp_leftovers(&root);
+        if !stray.is_empty() {
+            return Err(assert_fail(format!(
+                "{label}: rollback left backups or temp files: {}",
+                stray.join(", ")
+            )));
+        }
+        // v1 must still uninstall cleanly through its restored dat.
+        let uninstaller = install_dir.join("unins000.exe");
+        let out = Command::new(&uninstaller)
+            .args(["/S", "--root"])
+            .arg(&root)
+            .arg("--no-shell")
+            .output()
+            .map_err(|e| assert_fail(format!("{label}: cannot start v1 uninstaller: {e}")))?;
+        if !out.status.success() {
+            return Err(assert_fail(format!(
+                "{label}: v1 uninstall after rollback exited with {:?}",
+                out.status.code()
+            )));
+        }
+        wait_clean(&root, manifest, label)?;
+
+        // A successful update must remove the backups and restore entries.
+        let out = Command::new(setup)
+            .args(setup_args(&root, &log, &[]))
+            .output()
+            .map_err(|e| assert_fail(format!("{label}: cannot start setup: {e}")))?;
+        if !out.status.success() {
+            return Err(assert_fail(format!("{label}: reinstall after cleanup failed")));
+        }
+        std::fs::write(&install_dir.join("AcmeStudio.exe"), &marker)
+            .map_err(|e| assert_fail(format!("{label}: writing marker: {e}")))?;
+        let out = Command::new(setup)
+            .args(setup_args(&root, &log, &[]))
+            .output()
+            .map_err(|e| assert_fail(format!("{label}: cannot start update: {e}")))?;
+        if !out.status.success() {
+            return Err(assert_fail(format!(
+                "{label}: update exited with {:?}\nlog: {}",
+                out.status.code(),
+                read_log_preview(&log)
+            )));
+        }
+        verify_installed_tree(label, &install_dir, payload)?;
+        let stray = temp_leftovers(&root);
+        if !stray.is_empty() {
+            return Err(assert_fail(format!(
+                "{label}: successful update left backups behind: {}",
+                stray.join(", ")
+            )));
+        }
+        let bytes = std::fs::read(&dat_path)
+            .map_err(|e| assert_fail(format!("{label}: committed dat missing: {e}")))?;
+        let dat = UninstallData::decode(&bytes)
+            .map_err(|e| assert_fail(format!("{label}: committed dat does not decode: {e}")))?;
+        if dat
+            .journal
+            .entries
+            .iter()
+            .any(|e| matches!(e, xwi_format::dat::JournalEntry::Restore { .. }))
+        {
+            return Err(assert_fail(format!(
+                "{label}: committed journal still contains restore entries"
+            )));
+        }
+        let uninstaller = install_dir.join("unins000.exe");
+        let out = Command::new(&uninstaller)
+            .args(["/S", "--root"])
+            .arg(&root)
+            .arg("--no-shell")
+            .output()
+            .map_err(|e| assert_fail(format!("{label}: cannot start uninstaller: {e}")))?;
+        if !out.status.success() {
+            return Err(assert_fail(format!("{label}: uninstall failed")));
+        }
+        wait_clean(&root, manifest, label)?;
+    }
+
+    // ---- 7. Locked targets: actionable preflight and rollback ---------------
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 0x1;
+
+        // 7a. The launched app is open: preflight catches it before any writes.
+        let label = "reliability: file in use preflight";
+        let root = temp.join("rel-inuse-preflight");
+        let log = temp.join("rel-inuse-preflight.log");
+        let out = Command::new(setup)
+            .args(setup_args(&root, &log, &[]))
+            .output()
+            .map_err(|e| assert_fail(format!("{label}: cannot start setup: {e}")))?;
+        if !out.status.success() {
+            return Err(assert_fail(format!("{label}: install failed")));
+        }
+        let install_dir = root.join("install");
+        let app = install_dir.join("AcmeStudio.exe");
+        let hold = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&app)
+            .map_err(|e| assert_fail(format!("{label}: locking app: {e}")))?;
+        let out = Command::new(setup)
+            .args(setup_args(&root, &log, &[]))
+            .output()
+            .map_err(|e| assert_fail(format!("{label}: cannot start setup: {e}")))?;
+        if out.status.code() != Some(1603) {
+            return Err(assert_fail(format!(
+                "{label}: exited with {:?}, expected 1603\nlog: {}",
+                out.status.code(),
+                read_log_preview(&log)
+            )));
+        }
+        let text = std::fs::read_to_string(&log).unwrap_or_default();
+        if !text.contains("preflight") || !text.contains("is running") {
+            return Err(assert_fail(format!(
+                "{label}: log lacks the running-app hint:\n{}",
+                read_log_preview(&log)
+            )));
+        }
+        drop(hold);
+        verify_installed_tree(label, &install_dir, payload)?;
+
+        // 7b. A non-launch payload file is open: the write fails with the
+        // in-use hint, rollback restores every earlier file and leaves v1.
+        let label = "reliability: file in use rollback";
+        let locked = install_dir.join("docs").join("readme.txt");
+        let hold = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&locked)
+            .map_err(|e| assert_fail(format!("{label}: locking payload file: {e}")))?;
+        let out = Command::new(setup)
+            .args(setup_args(&root, &log, &[]))
+            .output()
+            .map_err(|e| assert_fail(format!("{label}: cannot start setup: {e}")))?;
+        if out.status.code() != Some(1603) {
+            return Err(assert_fail(format!(
+                "{label}: exited with {:?}, expected 1603\nlog: {}",
+                out.status.code(),
+                read_log_preview(&log)
+            )));
+        }
+        let text = std::fs::read_to_string(&log).unwrap_or_default();
+        if !text.contains("in use by another program") {
+            return Err(assert_fail(format!(
+                "{label}: log lacks the in-use hint:\n{}",
+                read_log_preview(&log)
+            )));
+        }
+        drop(hold);
+        verify_installed_tree(label, &install_dir, payload)?;
+        let stray = temp_leftovers(&root);
+        if !stray.is_empty() {
+            return Err(assert_fail(format!(
+                "{label}: rollback left backups or temp files: {}",
+                stray.join(", ")
+            )));
+        }
+        let uninstaller = install_dir.join("unins000.exe");
+        let out = Command::new(&uninstaller)
+            .args(["/S", "--root"])
+            .arg(&root)
+            .arg("--no-shell")
+            .output()
+            .map_err(|e| assert_fail(format!("{label}: cannot start uninstaller: {e}")))?;
+        if !out.status.success() {
+            return Err(assert_fail(format!(
+                "{label}: v1 uninstall after rollback exited with {:?}",
+                out.status.code()
+            )));
+        }
+        wait_clean(&root, manifest, label)?;
+    }
+
+    // ---- 8. Accessibility probe: controls expose names, roles, states ------
+    {
+        let label = "reliability: accessibility probe";
+        let root = temp.join("rel-a11y-root");
+        let probe = temp.join("rel-a11y-probe.txt");
+        for (screen, expected) in [
+            ("1", "Continue|role=43"),
+            ("3", "Install now|role=43"),
+        ] {
+            let out = Command::new(setup)
+                .arg("--root")
+                .arg(&root)
+                .args(["--screen", screen, "--a11y-probe"])
+                .arg(&probe)
+                .output()
+                .map_err(|e| assert_fail(format!("{label}: cannot start setup: {e}")))?;
+            if !out.status.success() {
+                return Err(assert_fail(format!(
+                    "{label}: screen {screen} probe exited with {:?}",
+                    out.status.code()
+                )));
+            }
+            let text = std::fs::read_to_string(&probe).unwrap_or_default();
+            if !text.contains(expected)
+                || !text.contains("action=Press")
+                || !text.contains("bounds=")
+                || text.contains("bounds=-")
+            {
+                return Err(assert_fail(format!(
+                    "{label}: screen {screen} probe output is unexpected:\n{text}"
+                )));
+            }
+            if screen == "3"
+                && !(text.contains("role=44") && text.contains("value=Checked"))
+            {
+                return Err(assert_fail(format!(
+                    "{label}: options checkbox is not exposed with role/state:\n{text}"
+                )));
+            }
+        }
+        if root.exists() {
+            return Err(assert_fail(format!(
+                "{label}: probes must not create the sandbox root"
+            )));
+        }
+    }
+
+    Ok(())
+}
+
+pub fn run(manifest_path: &Path, _sandbox: bool, keep: bool, matrix: bool) -> CliResult<i32> {
+    if !manifest_path.is_file() {
+        return Err(CliError::new(
+            EXIT_VALIDATION,
+            format!("manifest `{}` does not exist", manifest_path.display()),
+        ));
+    }
+    let stub = resolve_stub(None)?;
+    let project = load_project(manifest_path).map_err(map_format)?;
+    let payload = scan_payload(&project.payload_dir()).map_err(map_format)?;
+    // Compile once up front so compile errors surface before the build.
+    let compiled = compile(&project, &payload, true, Vec::new()).map_err(map_format)?;
+    let ops_count = compiled.plan.ops.len();
+
+    let stamp = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let temp = std::env::temp_dir().join(format!("xwi-test-{}-{stamp}", std::process::id()));
+    std::fs::create_dir_all(&temp)
+        .map_err(|e| CliError::new(EXIT_BUILD, format!("creating `{}`: {e}", temp.display())))?;
+    let dist = temp.join("dist");
+
+    let args = BuildArgs {
+        stub: Some(stub),
+        sign: None,
+        no_sign: true,
+        single: true,
+        sliced: false,
+        slice_size: None,
+        out: Some(dist.clone()),
+        zstd_level: Some(3),
+    };
+    if let Err(e) = crate::build::run(manifest_path, &args) {
+        if keep {
+            eprintln!("Kept test workspace `{}`", temp.display());
+        } else {
+            let _ = std::fs::remove_dir_all(&temp);
+        }
+        return Err(e);
+    }
+    let setup = std::fs::read_dir(&dist)
+        .map_err(|e| CliError::new(EXIT_BUILD, format!("reading `{}`: {e}", dist.display())))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .find(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with(".exe") && n.contains("-Setup-"))
+        })
+        .ok_or_else(|| CliError::new(EXIT_BUILD, "build produced no setup exe"))?;
+
+    let cases: &[(&str, bool)] = if matrix {
+        &[("per-user", false), ("per-machine", true)]
+    } else {
+        &[("per-user", false)]
+    };
+
+    let mut code = 0;
+    for (label, all_users) in cases {
+        match run_case(
+            label,
+            &setup,
+            &project.manifest,
+            &payload,
+            *all_users,
+            &temp,
+        ) {
+            Ok(()) => println!("PASS  xwi test {label}"),
+            Err(e) => {
+                eprintln!("xwi: error: {}", e.message);
+                code = e.code;
+                break;
+            }
+        }
+    }
+
+    if code == 0 {
+        match reliability_tests(
+            &setup,
+            &project.manifest,
+            &payload,
+            ops_count,
+            &temp,
+        ) {
+            Ok(()) => println!("PASS  xwi test reliability"),
+            Err(e) => {
+                eprintln!("xwi: error: {}", e.message);
+                code = e.code;
+            }
+        }
+    }
+
+    if keep {
+        println!("Kept test workspace `{}`", temp.display());
+    } else {
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+    Ok(code)
+}

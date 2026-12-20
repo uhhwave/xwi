@@ -1,0 +1,24 @@
+[package]
+name = "xwi"
+description = "xWI setup maker CLI"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "xwi"
+path = "src/main.rs"
+
+[dependencies]
+blake3.workspace = true
+clap.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+xwi-format.workspace = true
+xwi-sign.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,30 @@
+[workspace]
+resolver = "3"
+members = ["crates/xwi-format", "crates/xwi-sign", "crates/xwi"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.88"
+
+[workspace.dependencies]
+blake3 = "1.8"
+clap = { version = "4.6", features = ["derive"] }
+schemars = "1"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+thiserror = "2"
+toml = "1.0"
+xwi-format = { path = "crates/xwi-format" }
+xwi-sign = { path = "crates/xwi-sign" }
+
+zstd = "0.13"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+strip = "symbols"
+codegen-units = 1

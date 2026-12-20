@@ -1,0 +1,168 @@
+manifest_version = 1
+
+[app]
+id = "com.acme.studio"
+name = "Acme Studio"
+publisher = "Acme, Inc."
+version = "1.4.0"
+
+[install]
+dir = '${LOCALAPPDATA}\Programs\Acme Studio'
+launch = "AcmeStudio.exe"
+payload = "payload"
+scope = "per-user"
+
+[scenes.1]
+layout = "split"
+
+[[scenes.1.elements]]
+key = "welcome.step"
+kind = "text"
+style = "eyebrow"
+
+[[scenes.1.elements]]
+key = "welcome.title"
+kind = "text"
+
+[[scenes.1.elements]]
+key = "welcome.body"
+kind = "text"
+
+[[scenes.1.elements]]
+key = "welcome.details"
+kind = "text"
+style = "detail"
+
+[[scenes.1.elements]]
+action = "next"
+key = "welcome.continue"
+kind = "button"
+
+[[scenes.1.elements]]
+action = "cancel"
+key = "welcome.cancel"
+kind = "button"
+
+[scenes.3]
+layout = "split"
+
+[[scenes.3.elements]]
+key = "options.step"
+kind = "text"
+style = "eyebrow"
+
+[[scenes.3.elements]]
+key = "options.title"
+kind = "text"
+
+[[scenes.3.elements]]
+key = "options.body"
+kind = "text"
+
+[[scenes.3.elements]]
+bind = "install_dir"
+key = "options.dir"
+kind = "text"
+
+[[scenes.3.elements]]
+action = "browse"
+key = "options.browse"
+kind = "button"
+
+[[scenes.3.elements]]
+key = "options.launch"
+kind = "checkbox"
+
+[[scenes.3.elements]]
+key = "options.before_install"
+kind = "text"
+style = "detail"
+
+[[scenes.3.elements]]
+action = "back"
+key = "options.back"
+kind = "button"
+
+[[scenes.3.elements]]
+action = "cancel"
+key = "options.cancel"
+kind = "button"
+
+[[scenes.3.elements]]
+action = "install"
+key = "options.install"
+kind = "button"
+
+[scenes.4]
+layout = "split"
+
+[[scenes.4.elements]]
+key = "progress.title"
+kind = "text"
+
+[[scenes.4.elements]]
+bind = "progress"
+kind = "progress"
+
+[[scenes.4.elements]]
+bind = "stage"
+kind = "text"
+
+[[scenes.4.elements]]
+bind = "percent"
+kind = "text"
+
+[scenes.5]
+layout = "centered"
+
+[[scenes.5.elements]]
+key = "finish.title"
+kind = "text"
+
+[[scenes.5.elements]]
+key = "finish.body"
+kind = "text"
+
+[[scenes.5.elements]]
+key = "finish.launch"
+kind = "checkbox"
+
+[[scenes.5.elements]]
+action = "close"
+key = "finish.close"
+kind = "button"
+
+[scenes.8]
+layout = "centered"
+
+[[scenes.8.elements]]
+key = "failure.title"
+kind = "text"
+
+[[scenes.8.elements]]
+bind = "failure"
+kind = "text"
+
+[[scenes.8.elements]]
+key = "failure.body"
+kind = "text"
+
+[[scenes.8.elements]]
+action = "retry"
+key = "failure.retry"
+kind = "button"
+
+[[scenes.8.elements]]
+action = "close"
+key = "failure.close"
+kind = "button"
+
+[[shortcuts]]
+args = "--open"
+location = "start-menu"
+name = "Acme Studio"
+target = "AcmeStudio.exe"
+
+[ui]
+default_locale = "en-US"
+theme = "theme.toml"
