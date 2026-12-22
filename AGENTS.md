@@ -355,9 +355,9 @@ desktop):
   specs\golden\sample\xwi.toml` PASS for `per-user`, `reliability`,
   `parity-lite` and `license` with no leftover sandbox key; `xwi_rt.exe
   --selftest specs\golden` PASS (`expected.plan`, 9 ops, 5 scenes); fresh
-  sample `xwi build --no-sign` + `xwi verify` PASS (stub 729,600, blocks at
-  736256); `stubs/stub-x64.exe` = **729,600 bytes** (inbox DLLs only, no VC
-  runtime imports; rebuilt for v1.3 license + A2/A3a polish). Studio backend tests green (14
+  sample `xwi build --no-sign` + `xwi verify` PASS (stub 735,744, blocks at
+  742400); `stubs/stub-x64.exe` = **735,744 bytes** (inbox DLLs only, no VC
+  runtime imports; rebuilt for v1.3 license + A2/A3 polish). Studio backend tests green (14
   tests, including gallery resolution, recipes, logo data URL and save
   conflict); frontend JS syntax-checked. Visual regression PASS for all 24
   committed baselines in `specs/visual/baselines/` (`scripts/
@@ -385,6 +385,16 @@ desktop):
   new preset rendered through the real runtime, live animation frame-by-frame,
   and dark-OS variant switching for the 10 new presets. `v11` scratch project
   was deleted after the run; no Studio process or sandbox key left behind.
+- **v1.3 A3b Optional shortcut toggles (2026-12-22):** `[[shortcuts]]` gains
+  `optional` and `default_on` (default `true`); SHORTCUT op 6 carries optional
+  TLV tag 7 (`option_id`) and flag bit 1 (checked by default). Options shows
+  checkboxes with optional `shortcut.start_menu` / `desktop` / `startup` labels
+  (English fallbacks), the header summary counts only checked shortcuts, and
+  unchecked shortcuts are skipped during install (silent installs honor
+  `default_on`). Compact Options spacing at short window heights avoids
+  overlap with the footer. Studio exposes both toggles; `xwi test parity-lite`
+  verifies both default states and uninstall cleanup. Snapshots inspected at
+  900x560 and 640x480, plus accessibility probe; CDP E2E 4/4 passed.
 - **v1.3 A3a Environment variables (2026-12-22):** `[[environment]]`
   (name, value, `user`/`machine` scope, `append_path` for PATH, <= 16 entries)
   compiles to existing `ENV_SET` op 8 after files/shortcuts/associations and
@@ -482,8 +492,8 @@ desktop):
   recovery, upgrade backup/rollback restoring v1, locked launch/payload files,
   and the accessibility probe; URL/ARP values were also verified end-to-end
   from a temp project.
-- Sample with the current stub builds at ~1.03 MB single-exe (1,034,462 bytes
-  unsigned); `xwi test` fixture build was 1,083,843 bytes. Not a gate, just a
+- Sample with the current stub builds at ~1.04 MB single-exe (1,043,160 bytes
+  unsigned); `xwi test` fixture build was 1,092,492 bytes. Not a gate, just a
   sanity check. Stub gate: `< 2.5 MB`.
 - **Unverified / open:**
   - v1.3 A2 gaps: the live per-file progress callback during a real UI

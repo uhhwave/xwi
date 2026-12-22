@@ -30,7 +30,7 @@ function manifestSet(path, value, remove = false) {
 }
 
 function coerce(el) {
-  const kind = el.dataset.mkind || 'string';
+  const kind = el.dataset.mkind || el.dataset.skind || 'string';
   if (kind === 'bool') return el.checked ? { value: true, remove: false } : { value: false, remove: true };
   const raw = el.value;
   if (kind === 'omit-empty') return raw === '' ? { value: '', remove: true } : { value: raw, remove: false };
@@ -401,6 +401,8 @@ export function renderProject() {
               ${srowField(`sc-${i}-name`, friendly ? 'Shortcut name' : 'Name', `${i}.name`, sc.name ?? '', 'Acme Studio')}
               ${srowField(`sc-${i}-target`, friendly ? 'Opens' : 'Target', `${i}.target`, sc.target ?? '', install.launch || 'AcmeStudio.exe', true)}
               ${friendly ? '<div class="hint-line">Opens this app file from the install folder. It usually matches “Open after install”.</div>' : ''}
+              <label class="toggle"><input type="checkbox" data-spath="${i}.optional" data-skind="bool" ${sc.optional ? 'checked' : ''}> <span>${friendly ? 'Let people choose whether to add this shortcut' : 'Optional (adds an Options toggle)'}</span></label>
+              <label class="toggle expert-only"><input type="checkbox" data-spath="${i}.default_on" data-skind="bool" ${sc.default_on !== false ? 'checked' : ''}> <span>Optional toggle on by default</span></label>
               <div class="expert-only">
                 ${srowField(`sc-${i}-args`, 'Arguments', `${i}.args`, sc.args ?? '', '--open', true, 'omit-empty')}
                 ${srowField(`sc-${i}-icon`, 'Icon', `${i}.icon`, sc.icon ?? '', 'AcmeStudio.exe,0', true, 'omit-empty')}
@@ -508,7 +510,10 @@ function applyShortcutInput(el) {
   const list = state.data.manifest.shortcuts;
   if (!Array.isArray(list) || !list[Number(idx)]) return;
   const { value, remove } = coerce(el);
-  if (remove) delete list[Number(idx)][key];
+  // `default_on` defaults to true in the Rust schema, so unchecking it must
+  // serialize `false` explicitly rather than deleting the key.
+  if (key === 'default_on') list[Number(idx)].default_on = el.checked;
+  else if (remove) delete list[Number(idx)][key];
   else list[Number(idx)][key] = value;
   markEdited();
 }
@@ -522,7 +527,9 @@ document.addEventListener('input', (e) => {
 document.addEventListener('change', (e) => {
   const el = e.target;
   if (el.dataset && el.dataset.mpath && (el.type === 'checkbox' || el.tagName === 'SELECT')) applyManifestInput(el);
-  if (el.dataset && el.dataset.spath && el.tagName === 'SELECT') applyShortcutInput(el);
+  if (el.dataset && el.dataset.spath && (el.type === 'checkbox' || el.tagName === 'SELECT')) {
+    applyShortcutInput(el);
+  }
 });
 
 document.addEventListener('click', async (e) => {

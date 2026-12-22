@@ -366,6 +366,9 @@ std::wstring optional_key_fallback(uint32_t id) {
       {keys::kLicenseAccept, L"I have read and accept the license terms"},
       {keys::kLicenseContinue, L"Accept & continue"},
       {keys::kLicenseRequired, L"Please accept the license terms to continue."},
+      {keys::kShortcutStartMenu, L"Add a Start menu shortcut"},
+      {keys::kShortcutDesktop, L"Create a desktop shortcut"},
+      {keys::kShortcutStartup, L"Start this app with Windows"},
   };
   for (const auto& [key, text] : fallbacks) {
     if (id == string_id(key)) return text;
@@ -1319,7 +1322,13 @@ std::wstring install_summary() {
   } else {
     for (const Op& op : g.plan.ops) {
       if (op.code == kOpWriteFile) ++files;
-      else if (op.code == kOpShortcut) ++shortcuts;
+      else if (op.code == kOpShortcut) {
+        if (op.option_id != 0) {
+          auto it = g.checks.find(op.option_id);
+          if (it == g.checks.end() || !it->second) continue;
+        }
+        ++shortcuts;
+      }
     }
   }
   return format(L"%u files  \u00B7  %u shortcut%s", static_cast<unsigned>(files),
@@ -1685,7 +1694,13 @@ void render_scene() {
     buttons.push_back(&e);
   }
 
-  float y = l.top;
+  size_t optional_shortcut_count = 0;
+  for (const Op& op : g.plan.ops) {
+    if (op.code == kOpShortcut && op.option_id != 0) ++optional_shortcut_count;
+  }
+  const bool compact_options = s->id == kSceneOptions && !g.uninstall && !in_panel && !g.busy &&
+                               optional_shortcut_count > 0 && g.height < 540.0f;
+  float y = compact_options ? 52.0f : l.top;
   // Centered completion / failure scenes get a medallion above the title so
   // the page has a clear focal point instead of a bare heading in empty space.
   if (g.theme.show_medallion && l.centered &&
@@ -1754,10 +1769,11 @@ void render_scene() {
           draw_text(text, g.captionFmt.Get(),
                     D2D1::RectF(l.left + 30.0f, y, l.left + l.width, y + 18.0f),
                     g.mutedBrush.Get(), l.centered, true);
-          y += 34.0f;
+          y += compact_options ? 24.0f : 34.0f;
           break;
         }
         if (e.style_id == kStyleDetail) {
+          if (compact_options) break;  // keep room for optional shortcut toggles
           const float h = text_height(text, g.bodyFmt.Get(), l.width);
           draw_text(text, g.bodyFmt.Get(),
                     D2D1::RectF(l.left, y, l.left + l.width, y + h + 4.0f),
@@ -1937,7 +1953,7 @@ void render_scene() {
             draw_text(footprint, g.captionFmt.Get(),
                       D2D1::RectF(l.left, y - 4.0f, l.left + l.width, y + 14.0f),
                       g.mutedBrush.Get(), false, true);
-            y += 16.0f;
+            y += compact_options ? 12.0f : 16.0f;
           }
           break;
         }
@@ -1946,14 +1962,14 @@ void render_scene() {
           draw_text(text, g.titleFmt.Get(),
                     D2D1::RectF(l.left, y, l.left + l.width, y + h + 6.0f), g.textBrush.Get(),
                     l.centered);
-          y += h + 16.0f;
+          y += h + (compact_options ? 8.0f : 16.0f);
           first_text = false;
         } else {
           const float h = text_height(text, g.bodyFmt.Get(), l.width);
           draw_text(text, g.bodyFmt.Get(),
                     D2D1::RectF(l.left, y, l.left + l.width, y + h + 4.0f), g.mutedBrush.Get(),
                     l.centered);
-          y += h + 18.0f;
+          y += h + (compact_options ? 10.0f : 18.0f);
         }
         break;
       }
@@ -1978,9 +1994,12 @@ void render_scene() {
         // grow the row; single-line labels keep the original geometry.
         const float label_w = std::max(40.0f, label_right - x - 32.0f);
         const bool fits = text_width(text, g.bodyFmt.Get()) <= label_w;
-        const float row_h = fits ? 36.0f
-                                 : std::max(36.0f,
-                                            text_height(text, g.captionFmt.Get(), label_w) + 12.0f);
+        const float row_h = compact_options
+                                ? 30.0f
+                                : (fits ? 36.0f
+                                        : std::max(36.0f,
+                                                   text_height(text, g.captionFmt.Get(), label_w) +
+                                                       12.0f));
         draw_checkbox(x, box_y, it->second);
         draw_text(text, fits ? g.bodyFmt.Get() : g.captionFmt.Get(),
                   D2D1::RectF(x + 32.0f, box_y, label_right,
@@ -2036,6 +2055,43 @@ void render_scene() {
       g.rt->PopLayer();
     }
     ++elem_anim_index;
+  }
+
+  // Optional shortcut toggles derived from SHORTCUT ops. Optional shortcut.*
+  // locale keys provide localized labels with English fallbacks.
+  if (s->id == kSceneOptions && !g.uninstall && !in_panel && !g.busy) {
+    for (const Op& op : g.plan.ops) {
+      if (op.code != kOpShortcut || op.option_id == 0) continue;
+      const char* key = op.location == 0    ? keys::kShortcutStartMenu
+                        : op.location == 1  ? keys::kShortcutDesktop
+                                            : keys::kShortcutStartup;
+      const std::wstring label =
+          optional_label(key, op.location == 0    ? L"Add a Start menu shortcut"
+                              : op.location == 1 ? L"Create a desktop shortcut"
+                                                 : L"Start this app with Windows");
+      const float box_y = y + 4.0f;
+      const float label_w = std::max(40.0f, l.width - 32.0f);
+      const bool fits = text_width(label, g.bodyFmt.Get()) <= label_w;
+      const float row_h = compact_options
+                              ? 30.0f
+                              : (fits ? 36.0f
+                                      : std::max(36.0f,
+                                                 text_height(label, g.captionFmt.Get(), label_w) +
+                                                     12.0f));
+      auto it = g.checks.find(op.option_id);
+      const bool checked = it != g.checks.end() && it->second;
+      draw_checkbox(l.left, box_y, checked);
+      draw_text(label, fits ? g.bodyFmt.Get() : g.captionFmt.Get(),
+                D2D1::RectF(l.left + 32.0f, box_y, l.left + l.width,
+                            box_y + (fits ? 20.0f : row_h - 4.0f)),
+                g.textBrush.Get(), false, true);
+      HitTarget hit{D2D1::RectF(l.left - 4.0f, y - 2.0f, l.left + l.width + 4.0f,
+                                y + row_h - 6.0f),
+                    kActionNone, op.option_id};
+      hit.name = label;
+      g.hits.push_back(std::move(hit));
+      y += row_h;
+    }
   }
 
   // Footer buttons: primary rightmost, secondary to its left.
@@ -2728,6 +2784,11 @@ void start_install() {
 
   InstallOptions opts = g.cfg.install;
   opts.silent = false;
+  const auto option_checks = g.checks;
+  opts.option_enabled = [option_checks](uint32_t id) {
+    auto it = option_checks.find(id);
+    return it == option_checks.end() || it->second;
+  };
   // Folders chosen in the UI override the manifest's default (ignored by the
   // runtime in sandbox / dev-preview modes, where the target is fixed).
   if (g.customDir && !g.installDir.empty()) opts.installDirOverride = g.installDir;
@@ -3981,6 +4042,11 @@ int run_ui(HINSTANCE instance, const UiConfig& config) {
     g.locale = g.plan.locales[0];
   } else {
     g.locale.locale_id = "en-US";
+  }
+  for (const Op& op : g.plan.ops) {
+    if (op.code == kOpShortcut && op.option_id != 0) {
+      g.checks[op.option_id] = (op.flags & kOpFlagOptionDefaultOn) != 0;
+    }
   }
   g.snapshotMode = !config.snapshot_path.empty();
   g.installDir = display_install_dir();

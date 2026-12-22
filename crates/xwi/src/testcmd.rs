@@ -1315,6 +1315,42 @@ fn parity_lite_tests(manifest_path: &Path, stub: &Path, temp: &Path) -> CliResul
             std::thread::sleep(Duration::from_millis(150));
         }
     }
+
+    // 5. Optional shortcuts honor default_on (including silent installs).
+    {
+        let exe = build_variant(
+            "opt-shortcut",
+            "[[shortcuts]]\nlocation = \"desktop\"\nname = \"XwiDefaultOn\"\ntarget = \"AcmeStudio.exe\"\noptional = true\n\n[[shortcuts]]\nlocation = \"desktop\"\nname = \"XwiDefaultOff\"\ntarget = \"AcmeStudio.exe\"\noptional = true\ndefault_on = false\n",
+        )?;
+        let root = temp.join("parity-root-opt-shortcut");
+        let install_log = temp.join("parity-opt-shortcut.log");
+        let out = Command::new(&exe)
+            .args(["/S", "--root"])
+            .arg(&root)
+            .arg(format!("/LOG={}", install_log.display()))
+            .output()
+            .map_err(|e| assert_fail(format!("parity opt-shortcut: launch: {e}")))?;
+        if !out.status.success() {
+            return Err(assert_fail(format!(
+                "parity opt-shortcut: install failed: {}",
+                read_log_preview(&install_log)
+            )));
+        }
+        let desktop = root.join("shortcuts").join("desktop");
+        if !desktop.join("XwiDefaultOn.lnk").is_file() || desktop.join("XwiDefaultOff.lnk").exists() {
+            return Err(assert_fail("parity opt-shortcut: default_on was not honored"));
+        }
+        let uninstaller = root.join("install").join("unins000.exe");
+        let out = Command::new(&uninstaller)
+            .args(["/S", "--root"])
+            .arg(&root)
+            .arg("--no-shell")
+            .output()
+            .map_err(|e| assert_fail(format!("parity opt-shortcut: uninstall: {e}")))?;
+        if !out.status.success() || desktop.join("XwiDefaultOn.lnk").exists() {
+            return Err(assert_fail("parity opt-shortcut: uninstall did not remove shortcut"));
+        }
+    }
     Ok(())
 }
 

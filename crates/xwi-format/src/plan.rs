@@ -36,6 +36,8 @@ pub mod op_flags {
     pub const DELETE_KEY: u16 = 1 << 0;
     pub const APPEND_PATH: u16 = 1 << 0;
     pub const PROMPT: u16 = 1 << 0;
+    /// Shortcut: bit 1 = optional toggle starts checked.
+    pub const SHORTCUT_DEFAULT_ON: u16 = 1 << 1;
 }
 
 /// Built-in scene IDs.
@@ -420,6 +422,8 @@ pub enum OpKind {
         args: String,
         aumid: String,
         icon: String,
+        /// Non-zero when the shortcut is controlled by an Options checkbox.
+        option_id: u32,
     },
     Assoc {
         extension: String,
@@ -1345,6 +1349,7 @@ fn encode_op(kind: &OpKind, flags: u16) -> Vec<u8> {
             args,
             aumid,
             icon,
+            option_id,
         } => {
             put_tlv1(&mut fields, 1, &u16_payload(location.to_u16()));
             put_tlv1(&mut fields, 2, &str_payload(name));
@@ -1352,6 +1357,9 @@ fn encode_op(kind: &OpKind, flags: u16) -> Vec<u8> {
             put_tlv1(&mut fields, 4, &str_payload(args));
             put_tlv1(&mut fields, 5, &str_payload(aumid));
             put_tlv1(&mut fields, 6, &str_payload(icon));
+            if *option_id != 0 {
+                put_tlv1(&mut fields, 7, &u32_payload(*option_id));
+            }
         }
         OpKind::Assoc {
             extension,
@@ -1722,6 +1730,7 @@ fn parse_op(op_code: u16, payload: &[u8]) -> Result<OpKind> {
             args: wire::req_str(&fields, 4, "op.shortcut.args")?.to_string(),
             aumid: wire::req_str(&fields, 5, "op.shortcut.aumid")?.to_string(),
             icon: wire::req_str(&fields, 6, "op.shortcut.icon")?.to_string(),
+            option_id: wire::field_u32(&fields, 7, "op.shortcut.option_id")?.unwrap_or(0),
         },
         7 => {
             let extension = wire::req_str(&fields, 1, "op.assoc.extension")?.to_string();
@@ -2448,6 +2457,7 @@ mod tests {
                     args: "--start".into(),
                     aumid: "com.acme.studio".into(),
                     icon: "".into(),
+                    option_id: 0,
                 }),
             ],
             scenes: vec![

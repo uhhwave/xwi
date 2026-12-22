@@ -125,7 +125,7 @@ directory itself before executing ops.
 | 3 | DELETE_FILE | 1: path string. Op flags: bit 0 allow missing |
 | 4 | REG_SET | 1: hive u16; 2: key string; 3: value name string (empty = default value); 4: type u16; 5: data bytes |
 | 5 | REG_DELETE | 1: hive u16; 2: key string; 3: value name string. Op flags: bit 0 delete whole key |
-| 6 | SHORTCUT | 1: location u16; 2: name string (no `.lnk`); 3: target string; 4: args string; 5: aumid string; 6: icon string |
+| 6 | SHORTCUT | 1: location u16; 2: name string (no `.lnk`); 3: target string; 4: args string; 5: aumid string; 6: icon string; 7: optional `option_id` u32. Op flags: bit 1 toggle checked by default |
 | 7 | ASSOC | 1: extension string; 2: prog_id string; 3: verb string, repeated, each `verb=command` |
 | 8 | ENV_SET | 1: scope u16; 2: name string; 3: value string. Op flags: bit 0 append to PATH |
 | 9 | PREREQ | 1: command line string; 2: success exit code u32 (repeated); 3: reboot exit code u32 |
@@ -141,6 +141,9 @@ Enums:
   store UTF-16LE bytes in `data`.
 - Shortcut location: 0 desktop, 1 start menu, 2 startup.
 - ENV_SET scope: 0 user, 1 machine.
+- A `SHORTCUT` with optional `option_id` (tag 7, omitted when 0) gets an
+  Options checkbox; when unchecked the `.lnk` is not created. Flag bit 1 marks
+  the toggle checked by default, which silent installs honor.
 
 v1 executes ops 1-10; ops 11 and 12 are reserved and skipped with a warning.
 `PREREQ` (9) runs before any directory, file or registry change, honoring

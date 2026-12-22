@@ -727,14 +727,28 @@ pub fn compile(
         let target = normalize_relative(&shortcut.target).ok_or_else(|| {
             FormatError::Manifest("shortcuts[].target: invalid relative path".into())
         })?;
-        ops.push(Op::new(OpKind::Shortcut {
-            location,
-            name: shortcut.name.clone(),
-            target,
-            args: shortcut.args.clone(),
-            aumid: shortcut.app_user_model_id.clone(),
-            icon: shortcut.icon.clone(),
-        }));
+        let option_id = if shortcut.optional {
+            string_id(&format!("shortcut.option.{location:?}.{}", shortcut.name))
+        } else {
+            0
+        };
+        let flags = if shortcut.optional && shortcut.default_on {
+            op_flags::SHORTCUT_DEFAULT_ON
+        } else {
+            0
+        };
+        ops.push(Op::with_flags(
+            flags,
+            OpKind::Shortcut {
+                location,
+                name: shortcut.name.clone(),
+                target,
+                args: shortcut.args.clone(),
+                aumid: shortcut.app_user_model_id.clone(),
+                icon: shortcut.icon.clone(),
+                option_id,
+            },
+        ));
     }
 
     for assoc in &manifest.associations {
@@ -1084,6 +1098,7 @@ pub(crate) mod tests {
                 args: "--open".into(),
                 aumid: String::new(),
                 icon: String::new(),
+                option_id: 0,
             }
         );
 
@@ -1392,6 +1407,55 @@ prompt = true
             assert_eq!(decoded.meta.license_text, "Terms\nof use\n");
             assert_eq!(decoded.scenes, compiled.plan.scenes);
         }
+    }
+
+    #[test]
+    fn optional_shortcuts_emit_option_id_and_default_flag() {
+        let dir = make_project();
+        let manifest = dir.path().join("xwi.toml");
+        let mut text = std::fs::read_to_string(&manifest).unwrap();
+        text.push_str(
+            r#"
+[[shortcuts]]
+location = "desktop"
+name = "Acme Desktop"
+target = "AcmeStudio.exe"
+optional = true
+
+[[shortcuts]]
+location = "start-menu"
+name = "Acme Start"
+target = "AcmeStudio.exe"
+optional = true
+default_on = false
+"#,
+        );
+        std::fs::write(&manifest, text).unwrap();
+        let project = load_project(&manifest).unwrap();
+        let payload = scan_payload(&project.payload_dir()).unwrap();
+        let compiled = compile(&project, &payload, true, Vec::new()).unwrap();
+        let shorts: Vec<_> = compiled
+            .plan
+            .ops
+            .iter()
+            .filter(|op| matches!(op.kind, OpKind::Shortcut { .. }))
+            .collect();
+        assert_eq!(shorts.len(), 3);
+        assert_eq!(shorts[1].flags, op_flags::SHORTCUT_DEFAULT_ON);
+        assert_eq!(shorts[2].flags, 0);
+        let id1 = match &shorts[1].kind {
+            OpKind::Shortcut { option_id, .. } => *option_id,
+            _ => unreachable!(),
+        };
+        let id2 = match &shorts[2].kind {
+            OpKind::Shortcut { option_id, .. } => *option_id,
+            _ => unreachable!(),
+        };
+        assert_ne!(id1, 0);
+        assert_ne!(id2, 0);
+        assert_ne!(id1, id2);
+        let decoded = Plan::decode(&compiled.plan.encode()).unwrap().plan;
+        assert_eq!(decoded.ops, compiled.plan.ops);
     }
 
     #[test]

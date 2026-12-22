@@ -651,6 +651,24 @@ bool parse_op(const uint8_t* p, size_t n, uint16_t code, uint16_t flags, Op& op,
       if (!field_str(fields, 4, op.args, err, w, L"args")) return false;
       if (!field_str(fields, 5, op.aumid, err, w, L"aumid")) return false;
       if (!field_str(fields, 6, op.icon, err, w, L"icon")) return false;
+      {
+        const Tlv* f = nullptr;
+        int count = 0;
+        for (const Tlv& field : fields) {
+          if (field.tag == 7 && field.version == 1) {
+            f = &field;
+            ++count;
+          }
+        }
+        if (count > 1) {
+          err = what + L": duplicate field 7";
+          return false;
+        }
+        if (count == 1 && (!value_u32(*f, op.option_id) || op.option_id == 0)) {
+          err = what + L": option_id is not a valid u32";
+          return false;
+        }
+      }
       if (op.location > 2) {
         err = what + L": shortcut location is not a known enum value";
         return false;

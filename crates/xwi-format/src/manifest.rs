@@ -127,6 +127,14 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RunAfterSection {
@@ -346,6 +354,12 @@ pub struct ShortcutSection {
     /// AppUserModelID, 1..=128 characters if set.
     #[serde(default)]
     pub app_user_model_id: String,
+    /// Show a toggle on the Options scene so the user can skip this shortcut.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub optional: bool,
+    /// Initial state of an optional shortcut toggle (default `true`).
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub default_on: bool,
 }
 
 /// Format a TOML parse error so it names the file.

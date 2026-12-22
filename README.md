@@ -57,7 +57,7 @@ Working end to end:
 Runtime behavior: per-user installs without elevation (or per-machine with
 UAC), an optional scrollable license agreement with an acceptance gate
 (`/S` implies acceptance), preflight checks (path shape, write access, free space) with inline
-Options errors and a live size/free-space line, existing-install update notice,
+Options errors and a live size/free-space line, optional shortcut toggles, existing-install update notice,
 journal-before-side-effect WAL in `unins000.dat`, three-step progress with
 per-file detail, ETA, explicit Cancel and a disabled rollback state, rollback
 on cancel or failure, Finish handoff (version, shared launch preference, Open

@@ -49,6 +49,8 @@ target = "AcmeStudio.exe"     # relative to install dir
 args = ""                     # optional
 icon = "AcmeStudio.exe,0"     # optional
 app_user_model_id = ""        # optional, 1..128 chars if set
+optional = false              # show an Options toggle for this shortcut
+default_on = true             # initial state of an optional toggle
 
 [preflight]                   # optional
 min_windows_build = 19045     # optional, 10240..1000000, checked via RtlGetVersion
@@ -107,7 +109,12 @@ file = "LICENSE.txt"          # OR inline `text`, not both; UTF-8, <= 64 KiB
   `<output_name>-<version>.exe` (e.g. `AcmeStudio-Setup-1.4.0.exe`).
 - `install.icon`: path to a `.ico` file, at most 1 MB.
 - `shortcuts[].target`: relative path; `shortcuts[].location` maps to the
-  plan's shortcut location enum.
+  plan's shortcut location enum. `optional = true` adds a checkbox on the
+  Options scene (op flag bit 1 = initially checked via `default_on`, default
+  `true`); unchecked shortcuts are not created. Silent installs honor
+  `default_on`, and optional labels use optional locale keys
+  `shortcut.start_menu`, `shortcut.desktop`, `shortcut.startup` with English
+  fallbacks.
 - `preflight.min_windows_build`: optional Windows build number in
   `10240..=1000000` (e.g. `19045` = Windows 10 22H2, `26100` = Windows 11
   24H2). Checked with `RtlGetVersion` before any file or registry write; a
@@ -282,7 +289,8 @@ them. `xwi new` includes them in its generated starter locale:
 ```
 progress.cancel          progress.cancelling   uninstall.cancel_hint
 finish.open_folder       failure.copy_details  failure.copied
-failure.open_log
+failure.open_log         finish.restart
+shortcut.start_menu      shortcut.desktop      shortcut.startup
 license.step             license.title         license.body
 license.accept           license.continue      license.required
 ```

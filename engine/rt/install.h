@@ -23,6 +23,8 @@ struct InstallOptions {
   std::wstring payloadRoot;         // dev preview payload directory
   std::wstring installDirOverride;  // /D=
   std::wstring logPath;             // /LOG=
+  // Optional callback gating optional shortcut ops by their option_id.
+  std::function<bool(uint32_t)> option_enabled;
 };
 
 struct Progress {

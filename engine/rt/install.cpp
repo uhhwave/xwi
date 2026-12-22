@@ -820,6 +820,12 @@ std::wstring resolve_icon_ref(const std::wstring& icon, const std::wstring& inst
 }
 
 bool do_shortcut(InstallCtx& ctx, const Op& op, std::wstring& err) {
+  if (op.option_id != 0) {
+    const bool enabled = ctx.opts.option_enabled
+                             ? ctx.opts.option_enabled(op.option_id)
+                             : (op.flags & kOpFlagOptionDefaultOn) != 0;
+    if (!enabled) return true;  // user unchecked it on Options (or default_on = false)
+  }
   const std::string lnk_name = op.name + ".lnk";
   if (!is_safe_bare_name(lnk_name)) {
     err = format(L"shortcut name `%hs` is not a safe file name", op.name.c_str());

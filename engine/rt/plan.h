@@ -96,6 +96,7 @@ enum : uint16_t {
   kOpFlagDeleteKey = 1 << 0,
   kOpFlagAppendPath = 1 << 0,
   kOpFlagPrompt = 1 << 0,
+  kOpFlagOptionDefaultOn = 1 << 1,  // Shortcut option checkbox starts checked
 };
 
 enum : uint32_t {
@@ -150,6 +151,7 @@ struct Op {
   std::string args;
   std::string aumid;
   std::string icon;
+  uint32_t option_id = 0;  // optional shortcut toggle (TLV tag 7)
 
   // Assoc / Prereq
   std::string extension;
@@ -310,6 +312,9 @@ constexpr const char* kLicenseBody = "license.body";
 constexpr const char* kLicenseAccept = "license.accept";
 constexpr const char* kLicenseContinue = "license.continue";
 constexpr const char* kLicenseRequired = "license.required";
+constexpr const char* kShortcutStartMenu = "shortcut.start_menu";
+constexpr const char* kShortcutDesktop = "shortcut.desktop";
+constexpr const char* kShortcutStartup = "shortcut.startup";
 }  // namespace keys
 
 enum : uint16_t {
