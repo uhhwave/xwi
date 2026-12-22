@@ -233,6 +233,46 @@ fn write_sha256_file(
     Ok(path)
 }
 
+/// Writes a small update-manifest JSON when `--update-url` is set, so the
+/// `app.update_manifest` URL shipped in the plan can point at a real feed.
+fn write_update_manifest(
+    args: &BuildArgs,
+    setup_path: &Path,
+    setup_bytes: &[u8],
+    project: &xwi_format::compile::LoadedProject,
+) -> CliResult<Option<PathBuf>> {
+    let Some(url) = &args.update_url else {
+        return Ok(None);
+    };
+    let valid = (url.starts_with("https://") || url.starts_with("http://"))
+        && url[url.find("://").unwrap() + 3..]
+            .split('/')
+            .next()
+            .is_some_and(|h| !h.is_empty() && !h.bytes().any(|b| b.is_ascii_whitespace()));
+    if !valid {
+        return Err(build_err("--update-url must be an http:// or https:// URL"));
+    }
+    let path = args
+        .update_manifest
+        .clone()
+        .unwrap_or_else(|| setup_path.with_file_name("update.json"));
+    let json = serde_json::json!({
+        "schema": "xwi-update-v1",
+        "app_id": project.manifest.app.id,
+        "name": project.manifest.app.name,
+        "version": project.manifest.app.version,
+        "url": url,
+        "file_name": setup_path.file_name().and_then(|n| n.to_str()).unwrap_or(""),
+        "sha256": hex(&Sha256::digest(setup_bytes)),
+        "size": setup_bytes.len(),
+        "min_windows_build": project.manifest.preflight.min_windows_build.unwrap_or(0),
+        "help_url": project.manifest.app.help_url,
+    });
+    std::fs::write(&path, serde_json::to_string_pretty(&json).unwrap() + "\n")
+        .map_err(|e| io_err("writing update manifest", &path, e))?;
+    Ok(Some(path))
+}
+
 pub fn run(manifest_path: &Path, args: &BuildArgs) -> CliResult<i32> {
     if !manifest_path.is_file() {
         return Err(CliError::new(
@@ -446,6 +486,9 @@ pub fn run(manifest_path: &Path, args: &BuildArgs) -> CliResult<i32> {
                 blocks_offset
             );
             println!("Wrote `{}`", sha_path.display());
+            if let Some(upd) = write_update_manifest(args, &setup_path, &final_bytes, &project)? {
+                println!("Wrote `{}`", upd.display());
+            }
             return Ok(0);
         }
     }
@@ -500,6 +543,9 @@ pub fn run(manifest_path: &Path, args: &BuildArgs) -> CliResult<i32> {
         stub_path.display()
     );
     println!("Wrote `{}`", sha_path.display());
+    if let Some(upd) = write_update_manifest(args, &setup_path, &final_bytes, &project)? {
+        println!("Wrote `{}`", upd.display());
+    }
     Ok(0)
 }
 

@@ -290,6 +290,7 @@ them. `xwi new` includes them in its generated starter locale:
 progress.cancel          progress.cancelling   uninstall.cancel_hint
 finish.open_folder       failure.copy_details  failure.copied
 failure.open_log         finish.restart
+finish.update            finish.update_short
 shortcut.start_menu      shortcut.desktop      shortcut.startup
 license.step             license.title         license.body
 license.accept           license.continue      license.required
@@ -313,9 +314,12 @@ archive index size when no plan meta is present); the progress page shows a
 three-step indicator (Preparing, Extracting files, Finishing up), the current
 file with its percent and an overall ETA, plus an explicit Cancel button;
 cancelling switches to a "Rolling back" state and disables Cancel until
-rollback finishes. The Finish page adds **Open folder**, a **Restart now**
-button when a prerequisite requested a reboot (suppressed by `/NORESTART`,
-sandbox and previews), and the Failure page adds **Copy error details** and,
+rollback finishes. The Finish page adds **Open folder**, a **Check for updates**
+button when `app.update_manifest` is set (opens the URL in the browser — a
+check-and-link, not an in-process updater; short label **Updates** below 700
+DIP), a **Restart now** button when a prerequisite requested a reboot
+(suppressed by `/NORESTART`, sandbox and previews), and the Failure page adds
+**Copy error details** and,
 when a log file is open, **Open log**; they are drawn in the footer next to the
 plan's buttons. The footer product/version label is omitted when
 a narrow window leaves no room for it beside the button row. The checked state

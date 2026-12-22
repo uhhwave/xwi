@@ -387,6 +387,8 @@ std::wstring optional_key_fallback(uint32_t id) {
       {keys::kShortcutDesktop, L"Create a desktop shortcut"},
       {keys::kShortcutStartup, L"Start this app with Windows"},
       {keys::kCommonLanguage, L"Language"},
+      {keys::kFinishUpdate, L"Check for updates"},
+      {keys::kFinishUpdateShort, L"Updates"},
   };
   for (const auto& [key, text] : fallbacks) {
     if (id == string_id(key)) return text;
@@ -2202,6 +2204,7 @@ void render_scene() {
   const bool had_buttons = !buttons.empty();
   const auto extra_button = [&](const std::wstring& label, uint16_t action, float width,
                                 bool enabled) {
+    if (g.width < 700.0f && s->id == kSceneFinish) width = std::min(width, 120.0f);
     if (had_buttons) {
       x -= width;
     } else {
@@ -2225,6 +2228,12 @@ void render_scene() {
   }
   if (!g.busy && !g.uninstall && g.done && s->id == kSceneFinish && !g.installDir.empty()) {
     extra_button(optional_label("finish.open_folder", L"Open folder"), 1003, 140.0f, true);
+  }
+  if (!g.busy && !g.uninstall && g.done && s->id == kSceneFinish &&
+      !g.plan.meta.update_manifest.empty()) {
+    extra_button(g.width < 700.0f ? optional_label(keys::kFinishUpdateShort, L"Updates")
+                                  : optional_label(keys::kFinishUpdate, L"Check for updates"),
+                 1008, 150.0f, true);
   }
   if (!g.busy && !g.uninstall && g.done && s->id == kSceneFinish && g.rebootRecommended &&
       !g.cfg.install.noRestart && !g.cfg.install.sandbox && !g.cfg.install.devPreview) {
@@ -3022,6 +3031,16 @@ void on_action(uint16_t action) {
       ExitWindowsEx(EWX_REBOOT | EWX_FORCEIFHUNG, 0);
       DestroyWindow(g.hwnd);
       break;
+    case 1008: {
+      const std::wstring url = utf8_to_wide(g.plan.meta.update_manifest);
+      const HINSTANCE rc = ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+      if (!rc || reinterpret_cast<INT_PTR>(rc) <= 32) {
+        g.statusText = L"Could not open the update page.";
+        g.statusUntil = now_ms() + 3000.0;
+        if (g.hwnd) InvalidateRect(g.hwnd, nullptr, FALSE);
+      }
+      break;
+    }
     case 1005: {
       const std::wstring path = log_path();
       const HINSTANCE rc = path.empty() ? nullptr
@@ -4258,6 +4277,15 @@ int run_ui(HINSTANCE instance, const UiConfig& config) {
   if (!config.a11y_probe.empty()) {
     // Accessibility test hook: render into the (still hidden) window so the
     // hit targets exist, then write the accessible children to the probe file.
+    // Mirror the steady state of completion / failure scenes as snapshots do.
+    if (g.scene == kSceneFinish) {
+      g.done = true;
+      g.stage = 3;
+      g.fraction = 1.0f;
+      g.shown = 1.0f;
+    } else if (g.scene == kSceneFailure) {
+      g.failed = true;
+    }
     render();
     const std::wstring dump = a11y_probe_dump();
     const bool wrote = write_utf8_text(config.a11y_probe, dump);

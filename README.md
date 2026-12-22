@@ -47,6 +47,8 @@ Working end to end:
   `EstimatedSize`/`InstallDate`/URLs, cancelled-then-resumed uninstall,
   abrupt-exit journal recovery, and an accessibility probe; exit 10/11 on
   failure)
+- `xwi build --update-url <url>` — also emits an `xwi-update-v1` `update.json`
+  with the final setup hash, size and version for the Finish check-and-link
 - `xwi verify` — re-parse the PE, plan, archive index and every block hash
 - `xwi sign` — `command`, `artifact-signing`, and `none` providers from
   `~/.config/xwi/sign.toml` or `XWI_SIGN_COMMAND`

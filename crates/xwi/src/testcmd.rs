@@ -1129,6 +1129,8 @@ fn parity_lite_tests(manifest_path: &Path, stub: &Path, temp: &Path) -> CliResul
             slice_size: None,
             out: Some(out.clone()),
             zstd_level: Some(3),
+        update_url: None,
+        update_manifest: None,
         };
         crate::build::run(&dir.join("xwi.toml"), &args)
             .map_err(|e| assert_fail(format!("parity {label}: build failed: {}", e.message)))?;
@@ -1386,6 +1388,8 @@ fn license_tests(manifest_path: &Path, stub: &Path, temp: &Path) -> CliResult<()
         slice_size: None,
         out: Some(out.clone()),
         zstd_level: Some(3),
+        update_url: None,
+        update_manifest: None,
     };
     crate::build::run(&dir.join("xwi.toml"), &args)?;
     let setup = std::fs::read_dir(&out)
@@ -1415,6 +1419,75 @@ fn license_tests(manifest_path: &Path, stub: &Path, temp: &Path) -> CliResult<()
         return Err(assert_fail(format!(
             "license: scene 2 accessibility state unexpected:\n{text}"
         )));
+    }
+    Ok(())
+}
+
+/// v1.3 B1 check: update.json generation and the Finish check-and-link button.
+fn update_feed_tests(manifest_path: &Path, stub: &Path, temp: &Path) -> CliResult<()> {
+    let fixture_dir = manifest_path
+        .parent()
+        .ok_or_else(|| assert_fail("update: manifest has no parent directory"))?;
+    let base_toml = std::fs::read_to_string(manifest_path)
+        .map_err(|e| assert_fail(format!("update: reading manifest: {e}")))?;
+    let dir = temp.join("update-proj");
+    copy_dir_recursive(fixture_dir, &dir)
+        .map_err(|e| assert_fail(format!("update: copying fixture: {e}")))?;
+    let feed = "https://example.invalid/update.json";
+    let download = "https://example.invalid/AcmeStudio-Setup-1.4.0.exe";
+    // Insert app.update_manifest into the existing [app] section.
+    let patched = base_toml.replacen(
+        "publisher = \"Acme, Inc.\"",
+        &format!("publisher = \"Acme, Inc.\"\nupdate_manifest = \"{feed}\""),
+        1,
+    );
+    if patched == base_toml {
+        return Err(assert_fail("update: could not patch fixture [app] section"));
+    }
+    std::fs::write(dir.join("xwi.toml"), patched)
+        .map_err(|e| assert_fail(format!("update: writing manifest: {e}")))?;
+
+    let out = dir.join("out");
+    let args = BuildArgs {
+        stub: Some(stub.to_path_buf()),
+        sign: None,
+        no_sign: true,
+        single: true,
+        sliced: false,
+        slice_size: None,
+        out: Some(out.clone()),
+        zstd_level: Some(3),
+        update_url: Some(download.to_string()),
+        update_manifest: None,
+    };
+    crate::build::run(&dir.join("xwi.toml"), &args)?;
+    let setup = std::fs::read_dir(&out)
+        .map_err(|e| assert_fail(format!("update: reading build output: {e}")))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .find(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with(".exe") && n.contains("-Setup-"))
+        })
+        .ok_or_else(|| assert_fail("update: build produced no setup exe"))?;
+    let json = std::fs::read_to_string(out.join("update.json"))
+        .map_err(|e| assert_fail(format!("update: reading update.json: {e}")))?;
+    if !json.contains(download) || !json.contains("\"version\": \"1.4.0\"") || !json.contains("\"sha256\": \"") {
+        return Err(assert_fail(format!("update.json unexpected:\n{json}")));
+    }
+    let probe = temp.join("update-a11y.txt");
+    let probe_out = Command::new(&setup)
+        .args(["--screen", "5", "--a11y-probe"])
+        .arg(&probe)
+        .output()
+        .map_err(|e| assert_fail(format!("update: a11y probe: {e}")))?;
+    if !probe_out.status.success() {
+        return Err(assert_fail("update: a11y probe exited with failure"));
+    }
+    let text = std::fs::read_to_string(&probe)
+        .map_err(|e| assert_fail(format!("update: reading probe: {e}")))?;
+    if !text.contains("Check for updates|role=43") {
+        return Err(assert_fail(format!("update: Finish button missing:\n{text}")));
     }
     Ok(())
 }
@@ -1488,6 +1561,8 @@ pub fn run(manifest_path: &Path, _sandbox: bool, keep: bool, matrix: bool) -> Cl
         slice_size: None,
         out: Some(dist.clone()),
         zstd_level: Some(3),
+        update_url: None,
+        update_manifest: None,
     };
     if let Err(e) = crate::build::run(manifest_path, &args) {
         if keep {
@@ -1561,6 +1636,16 @@ pub fn run(manifest_path: &Path, _sandbox: bool, keep: bool, matrix: bool) -> Cl
     if code == 0 {
         match license_tests(manifest_path, &stub, &temp) {
             Ok(()) => println!("PASS  xwi test license"),
+            Err(e) => {
+                eprintln!("xwi: error: {}", e.message);
+                code = e.code;
+            }
+        }
+    }
+
+    if code == 0 {
+        match update_feed_tests(manifest_path, &stub, &temp) {
+            Ok(()) => println!("PASS  xwi test update-feed"),
             Err(e) => {
                 eprintln!("xwi: error: {}", e.message);
                 code = e.code;

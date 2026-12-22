@@ -355,9 +355,9 @@ desktop):
   specs\golden\sample\xwi.toml` PASS for `per-user`, `reliability`,
   `parity-lite` and `license` with no leftover sandbox key; `xwi_rt.exe
   --selftest specs\golden` PASS (`expected.plan`, 9 ops, 5 scenes); fresh
-  sample `xwi build --no-sign` + `xwi verify` PASS (stub 741,376, blocks at
-  748032); `stubs/stub-x64.exe` = **741,376 bytes** (inbox DLLs only, no VC
-  runtime imports; rebuilt for v1.3 license + A2/A3/A6 polish). Studio backend tests green (14
+  sample `xwi build --no-sign` + `xwi verify` PASS (stub 741,888, blocks at
+  748544); `stubs/stub-x64.exe` = **741,888 bytes** (inbox DLLs only, no VC
+  runtime imports; rebuilt for v1.3 license + A2/A3/A6/B1 polish). Studio backend tests green (14
   tests, including gallery resolution, recipes, logo data URL and save
   conflict); frontend JS syntax-checked. Visual regression PASS for all 25
   committed baselines in `specs/visual/baselines/` (`scripts/
@@ -385,6 +385,15 @@ desktop):
   new preset rendered through the real runtime, live animation frame-by-frame,
   and dark-OS variant switching for the 10 new presets. `v11` scratch project
   was deleted after the run; no Studio process or sandbox key left behind.
+- **v1.3 B1 Update feed (2026-12-22):** `xwi build --update-url <url>` writes
+  `update.json` (`xwi-update-v1`: app_id, name, version, url, file_name,
+  sha256, size, min_windows_build, help_url); `--update-manifest <path>`
+  overrides the output. Finish adds a **Check for updates** button when
+  `app.update_manifest` is set (short **Updates** label below 700 DIP), opening
+  the URL via `ShellExecuteW` (check-and-link, no runtime updater). `--a11y-probe`
+  now mirrors Finish/Failure steady state so contextual buttons are exposed.
+  `xwi test update-feed` gates both; snapshots inspected at 900x560 and
+  640x480; 25/25 visual regression PASS.
 - **v1.3 A6 Language picker (2026-12-22):** multi-locale plans now select the
   locale matching `GetUserDefaultLocaleName` (exact tag, then primary language
   subtag) and render Language pills on Welcome (optional `common.language` key,
@@ -500,8 +509,8 @@ desktop):
   recovery, upgrade backup/rollback restoring v1, locked launch/payload files,
   and the accessibility probe; URL/ARP values were also verified end-to-end
   from a temp project.
-- Sample with the current stub builds at ~1.05 MB single-exe (1,051,369 bytes
-  unsigned); `xwi test` fixture build was 1,101,074 bytes. Not a gate, just a
+- Sample with the current stub builds at ~1.05 MB single-exe (1,052,185 bytes
+  unsigned); `xwi test` fixture build was 1,102,550 bytes. Not a gate, just a
   sanity check. Stub gate: `< 2.5 MB`.
 - **Unverified / open:**
   - v1.3 A6 gap: clicking a language pill in a live window was not exercised

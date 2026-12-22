@@ -42,7 +42,7 @@ shared parent when empty).
 ### `xwi build [--manifest xwi.toml] [--single|--sliced] [--slice-size 2G]`
 
 Flags: `--stub <path>`, `--sign <profile>`, `--no-sign`, `--out <dir>`,
-`--zstd-level <n>`, `--verbose`.
+`--zstd-level <n>`, `--update-url <url>`, `--update-manifest <path>`, `--verbose`.
 
 Order is fixed (see `build-and-sign.md`). Output:
 
@@ -50,7 +50,13 @@ Order is fixed (see `build-and-sign.md`). Output:
 dist/AcmeStudio-Setup-1.4.0.exe
 dist/Setup-1.bin            (sliced only)
 dist/AcmeStudio-Setup-1.4.0.sha256
+dist/update.json            (only with --update-url)
 ```
+
+`--update-url` writes an `xwi-update-v1` JSON manifest (`app_id`, `name`,
+`version`, `url`, `file_name`, `sha256`, `size`, `min_windows_build`,
+`help_url`) so the URL in `[app].update_manifest` can serve as a simple
+check-and-link feed; `--update-manifest <path>` overrides the output path.
 
 ### `xwi test [--sandbox] [--keep] [--matrix]`
 
@@ -92,6 +98,8 @@ fresh sandbox roots under the same temp workspace:
 - runs `--a11y-probe` on the welcome and options scenes and asserts names,
   roles (`43` button, `44` check button), states/values, default actions and
   non-negative bounds without touching the project or sandbox root;
+- runs an update-feed check: `--update-url` writes `update.json` with the final
+  setup hash and `[app].update_manifest` exposes a Finish check-and-link button;
 - runs a language check: the multi-locale fixture exposes the Welcome language
   switch and honors `--snapshot-locale`;
 - runs a license-screen check: a licensed variant of the fixture exposes the

@@ -311,7 +311,7 @@ export function renderProject() {
           ${frow({ label: 'Version', path: 'app.version', value: app.version ?? '', mono: true, placeholder: '1.4.0', hint: friendly ? 'Numbers separated by dots, such as 1.4.0.' : 'One to four dot-separated numbers.' })}
           ${frow({ label: friendly ? 'Publisher (optional)' : 'Publisher', path: 'app.publisher', value: app.publisher ?? '', placeholder: 'Acme, Inc.' })}
           <div class="expert-only">
-            ${frow({ label: 'Update manifest URL', path: 'app.update_manifest', kind: 'omit-empty', value: app.update_manifest ?? '', mono: true, placeholder: 'reserved in v1', hint: 'Reserved for future update feeds; safe to leave empty.' })}
+            ${frow({ label: 'Update manifest URL', path: 'app.update_manifest', kind: 'omit-empty', value: app.update_manifest ?? '', mono: true, placeholder: 'https://example.com/update.json', hint: 'Adds a "Check for updates" button on Finish. Generate update.json with xwi build --update-url <url>.' })}
             <div class="divider"></div>
             <label class="toggle"><input type="checkbox" data-mpath="app.unsigned_warning" data-mkind="bool" ${app.unsigned_warning ? 'checked' : ''}> <span>Show the unsigned-build warning in the installer</span></label>
             <label class="toggle"><input type="checkbox" data-mpath="app.no_arp" data-mkind="bool" ${app.no_arp ? 'checked' : ''}> <span>Do not register in Apps &amp; Features</span></label>

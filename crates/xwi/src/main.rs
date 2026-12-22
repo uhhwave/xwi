@@ -162,6 +162,12 @@ struct BuildArgs {
     /// zstd compression level (default 19 for builds)
     #[arg(long)]
     zstd_level: Option<i32>,
+    /// Public HTTPS/HTTP download URL for this build; also writes update.json
+    #[arg(long)]
+    update_url: Option<String>,
+    /// Path for the generated update manifest JSON (default <out>/update.json)
+    #[arg(long, requires = "update_url")]
+    update_manifest: Option<PathBuf>,
 }
 
 fn main() {
