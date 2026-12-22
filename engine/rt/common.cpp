@@ -224,6 +224,14 @@ bool value_u32(const Tlv& field, uint32_t& out) {
   return true;
 }
 
+bool value_u64(const Tlv& field, uint64_t& out) {
+  if (field.length != 8) return false;
+  uint64_t v = 0;
+  for (int i = 7; i >= 0; --i) v = (v << 8) | field.payload[i];
+  out = v;
+  return true;
+}
+
 bool value_f32(const Tlv& field, float& out) {
   uint32_t bits = 0;
   if (!value_u32(field, bits)) return false;

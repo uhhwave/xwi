@@ -567,6 +567,24 @@ bool parse_meta(const uint8_t* p, size_t n, Meta& meta, std::wstring& err) {
       return false;
     }
   }
+  {
+    const Tlv* f = nullptr;
+    int count = 0;
+    for (const Tlv& field : fields) {
+      if (field.tag == 15 && field.version == 1) {
+        f = &field;
+        ++count;
+      }
+    }
+    if (count > 1) {
+      err = L"meta: duplicate field 15";
+      return false;
+    }
+    if (count == 1 && (!value_u64(*f, meta.install_size) || meta.install_size == 0)) {
+      err = L"meta: install_size is not a valid u64";
+      return false;
+    }
+  }
   if (meta.app_id.empty()) {
     err = L"meta: app_id must not be empty";
     return false;

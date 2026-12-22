@@ -240,7 +240,7 @@ The produced installer accepts:
 | `/S` | silent (implies acceptance of `[license]` terms) |
 | `/D=<dir>` | install directory (must be last, no quotes) |
 | `/LOG=<path>` | log file |
-| `/NORESTART` | never reboot, return 3010 |
+| `/NORESTART` | never reboot, return 3010; also hides the Finish "Restart now" button |
 | `/ALLUSERS` | force per-machine (elevates) |
 | `/CURRENTUSER` | force per-user |
 | `/NOLAUNCH` | do not launch the app or `[run_after]` command after install |
@@ -255,6 +255,7 @@ The produced installer accepts:
 | `--snapshot-high-contrast` | `--snapshot` only: force the high-contrast palette |
 | `--snapshot-dark` / `--snapshot-light` | `--snapshot` only: force the host light/dark variant selection (visual baselines pass `--snapshot-dark`) |
 | `--snapshot-progress STAGE:PERCENT[:C]` | `--snapshot` only: render the progress scene busy at stage `1..4`, percent `0..100`; trailing `:C` shows the cancelling/rollback state |
+| `--snapshot-file <path>` | `--snapshot-progress` only: show a current file label and its percent on the progress page |
 | `--cancel-after-progress <n>` | test hook: after `n` progress reports report cancellation (silent install/uninstall), used by `xwi test` |
 | `--crash-after-progress <n>` | test hook: terminate abruptly after the `n`th progress report (silent install), used to leave an uncommitted journal |
 | `--a11y-probe <file>` | UI path test hook: expose the MSAA accessibility tree through `WM_GETOBJECT`, write one `name\|role=N\|state=N\|action=Press[\|value=Checked]\|bounds=WxH` line per element to `<file>`, exit `0`; combines with `--screen`/`--root`/`--plan`; skips the single-instance mutex and never creates/installs anything |

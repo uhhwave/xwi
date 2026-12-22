@@ -33,6 +33,8 @@ struct Progress {
   // live UI. Test hooks leave this unset, so progress-report counts stay one
   // per op for `--cancel-after-progress` / `--crash-after-progress`.
   std::function<void(float fraction)> bytes;
+  // Optional per-file detail (relative path, 0..1 of that file) for the live UI.
+  std::function<void(const std::wstring& path, float fraction)> file;
 };
 
 struct InstallResult {

@@ -359,6 +359,8 @@ pub struct Meta {
     pub min_windows_build: u32,
     /// Optional UTF-8 license document (`meta` tag 14, omitted when empty).
     pub license_text: String,
+    /// Total uncompressed payload size in bytes (`meta` tag 15, omitted when 0).
+    pub install_size: u64,
 }
 
 // ---------------------------------------------------------------------------
@@ -1289,6 +1291,9 @@ fn encode_meta(meta: &Meta) -> Vec<u8> {
     if !meta.license_text.is_empty() {
         put_tlv1(&mut out, 14, &str_payload(&meta.license_text));
     }
+    if meta.install_size != 0 {
+        put_tlv1(&mut out, 15, &meta.install_size.to_le_bytes());
+    }
     out
 }
 
@@ -1798,6 +1803,7 @@ fn decode_meta(payload: &[u8]) -> Result<Meta> {
         license_text: wire::field_str(&fields, 14, "meta.license_text")?
             .unwrap_or("")
             .to_string(),
+        install_size: wire::field_u64(&fields, 15, "meta.install_size")?.unwrap_or(0),
     })
 }
 
@@ -2412,6 +2418,7 @@ mod tests {
                 help_url: String::new(),
                 min_windows_build: 0,
                 license_text: String::new(),
+                install_size: 0,
             },
             ops: vec![
                 Op::new(OpKind::CreateDir {

@@ -76,7 +76,7 @@ Strings are `length u32 | bytes` (UTF-8, no NUL). Enums are u16. Colors are
 Required fields:
 
 Each meta payload is a sequence of TLV fields. Tags 1-10 are required and each
-appears exactly once; optional tags 11-14 appear at most once, omitted when
+appears exactly once; optional tags 11-15 appear at most once, omitted when
 empty/zero (older readers skip unknown tags, so emitting them stays within
 plan v2).
 Types are encoded directly as the tag payload (string as `length u32 | bytes`,
@@ -98,6 +98,7 @@ u16 as 2 bytes, u32 as 4 bytes).
 | 12 | help_url | string, optional; omitted when empty (apps & features `HelpLink`) |
 | 13 | min_windows_build | u32, optional; omitted when 0 (`RtlGetVersion().dwBuildNumber` floor) |
 | 14 | license_text | string (UTF-8), optional; omitted when empty; embedded license document shown on scene 2 |
+| 15 | install_size | u64, optional; omitted when 0; total uncompressed payload size shown on the Options scene |
 
 ## Ops section
 

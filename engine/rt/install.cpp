@@ -563,6 +563,21 @@ bool write_payload_archive(InstallCtx& ctx, const Op& op, const ArchiveEntry& en
   std::wstring sink_err;
   bool cancel_seen = false;
   uint64_t written = 0;
+  uint64_t last_file_report = 0;
+  const uint64_t file_size =
+      ctx.archive && ctx.archive->entry(op.file_id) ? ctx.archive->entry(op.file_id)->size : 0;
+  const auto report_file = [&]() {
+    if (!ctx.progress.file || file_size == 0) return;
+    const uint64_t step = std::max<uint64_t>(1, file_size / 40);
+    if (written == 0 || written == file_size || written - last_file_report >= step) {
+      last_file_report = written;
+      ctx.progress.file(utf8_to_wide(op.path),
+                        std::clamp(static_cast<float>(static_cast<double>(written) /
+                                                      static_cast<double>(file_size)),
+                                   0.0f, 1.0f));
+    }
+  };
+  report_file();
   const auto sink = [&](const uint8_t* data, size_t len) -> bool {
     if (ctx.cancelled()) {
       cancel_seen = true;
@@ -588,6 +603,7 @@ bool write_payload_archive(InstallCtx& ctx, const Op& op, const ArchiveEntry& en
         ctx.progress.bytes(std::clamp(f, 0.0f, 1.0f));
       }
     }
+    report_file();
     return true;
   };
   std::array<uint8_t, 32> hash{};
@@ -628,6 +644,11 @@ bool write_payload_dev(InstallCtx& ctx, const Op& op, const std::wstring& full, 
   uint64_t total = 0;
   std::vector<uint8_t> buf(1 << 16);
   bool ok = true;
+  LARGE_INTEGER file_len{};
+  const uint64_t dev_size = GetFileSizeEx(in, &file_len) && file_len.QuadPart > 0
+                                ? static_cast<uint64_t>(file_len.QuadPart)
+                                : 0;
+  if (ctx.progress.file) ctx.progress.file(utf8_to_wide(op.path), 0.0f);
   while (true) {
     if (ctx.cancelled()) {
       err = L"cancelled";
@@ -650,6 +671,12 @@ bool write_payload_dev(InstallCtx& ctx, const Op& op, const std::wstring& full, 
     }
   }
   CloseHandle(in);
+  if (ctx.progress.file && dev_size > 0) {
+    ctx.progress.file(utf8_to_wide(op.path),
+                      std::clamp(static_cast<float>(static_cast<double>(total) /
+                                                    static_cast<double>(dev_size)),
+                                 0.0f, 1.0f));
+  }
   if (ok && !writer.close()) {
     err = format(L"flushing `%s` failed", temp.c_str());
     ok = false;

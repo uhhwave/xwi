@@ -181,6 +181,20 @@ pub fn value_u32(payload: &[u8], field: &'static str) -> Result<u32> {
     ]))
 }
 
+pub fn value_u64(payload: &[u8], field: &'static str) -> Result<u64> {
+    if payload.len() != 8 {
+        return Err(FormatError::FieldSize {
+            field,
+            expected: 8,
+            actual: payload.len(),
+        });
+    }
+    Ok(u64::from_le_bytes([
+        payload[0], payload[1], payload[2], payload[3], payload[4], payload[5], payload[6],
+        payload[7],
+    ]))
+}
+
 pub fn value_f32(payload: &[u8], field: &'static str) -> Result<f32> {
     let v = f32::from_bits(value_u32(payload, field)?);
     if !v.is_finite() {
@@ -239,6 +253,13 @@ pub fn field_u32(fields: &[Tlv<'_>], tag: u16, field: &'static str) -> Result<Op
 
 pub fn req_u32(fields: &[Tlv<'_>], tag: u16, field: &'static str) -> Result<u32> {
     value_u32(require(fields, tag, field)?, field)
+}
+
+pub fn field_u64(fields: &[Tlv<'_>], tag: u16, field: &'static str) -> Result<Option<u64>> {
+    match find(fields, tag, field)? {
+        Some(p) => Ok(Some(value_u64(p, field)?)),
+        None => Ok(None),
+    }
 }
 
 #[cfg(test)]

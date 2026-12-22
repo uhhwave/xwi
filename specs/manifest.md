@@ -276,12 +276,17 @@ continue** button until checked. The document scrolls with the mouse wheel,
 drag, Page Up/Down and arrow keys, and is exposed through the accessibility
 description.
 
-Built-in runtime behavior layered over the scenes: the progress page shows a
-three-step indicator (Preparing, Extracting files, Finishing up) and an
-explicit Cancel button; cancelling switches to a "Rolling back" state and
-disables Cancel until rollback finishes. The Finish page adds **Open folder**
-and the Failure page adds **Copy error details** and, when a log file is open,
-**Open log**; they are drawn in the footer next to the plan's buttons. The footer product/version label is omitted when
+Built-in runtime behavior layered over the scenes: the Options page shows the
+embedded payload size and free space on the target drive (meta tag 15, or the
+archive index size when no plan meta is present); the progress page shows a
+three-step indicator (Preparing, Extracting files, Finishing up), the current
+file with its percent and an overall ETA, plus an explicit Cancel button;
+cancelling switches to a "Rolling back" state and disables Cancel until
+rollback finishes. The Finish page adds **Open folder**, a **Restart now**
+button when a prerequisite requested a reboot (suppressed by `/NORESTART`,
+sandbox and previews), and the Failure page adds **Copy error details** and,
+when a log file is open, **Open log**; they are drawn in the footer next to the
+plan's buttons. The footer product/version label is omitted when
 a narrow window leaves no room for it beside the button row. The checked state
 of `options.launch` and `finish.launch` is one shared "launch after install"
 preference seeded from `[install].launch`.

@@ -59,6 +59,12 @@ constexpr int kBackdropAcrylic = 3;
 
 constexpr UINT kMsgProgress = WM_APP + 1;
 constexpr UINT kMsgDone = WM_APP + 2;
+constexpr UINT kMsgProgressFile = WM_APP + 3;
+
+struct ProgressFileMsg {
+  std::wstring path;
+  float fraction = 0.0f;
+};
 
 struct Palette {
   D2D1_COLOR_F bg{};
@@ -180,6 +186,8 @@ struct App {
   float progressTo = 0.0f;
   float progressT = 1.0f;
   std::wstring failureText;
+  std::wstring progressFile;
+  float progressFileFraction = 0.0f;
   std::wstring installDir;
   // Leaf folder name of the default install dir ("Acme Studio"); Browse nests
   // the chosen folder under it unless the chosen folder already has this name.
@@ -1318,6 +1326,50 @@ std::wstring install_summary() {
                  static_cast<unsigned>(shortcuts), shortcuts == 1 ? L"" : L"s");
 }
 
+std::wstring format_bytes(uint64_t bytes) {
+  if (bytes >= 1024ull * 1024 * 1024) {
+    return format(L"%.1f GB", static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0));
+  }
+  if (bytes >= 1024ull * 1024) {
+    return format(L"%.1f MB", static_cast<double>(bytes) / (1024.0 * 1024.0));
+  }
+  return format(L"%llu KB",
+                static_cast<unsigned long long>(std::max<uint64_t>(1, bytes / 1024ull)));
+}
+
+uint64_t free_space_bytes(const std::wstring& dir) {
+  std::wstring probe = dir;
+  while (probe.size() > 3) {
+    if (GetFileAttributesW(probe.c_str()) != INVALID_FILE_ATTRIBUTES) break;
+    const size_t pos = probe.find_last_of(L"\\/");
+    if (pos == std::wstring::npos) break;
+    probe = probe.substr(0, pos);
+  }
+  wchar_t volume[MAX_PATH]{};
+  ULARGE_INTEGER free_bytes{};
+  if (GetVolumePathNameW(probe.c_str(), volume, MAX_PATH) &&
+      GetDiskFreeSpaceExW(volume, &free_bytes, nullptr, nullptr)) {
+    return free_bytes.QuadPart;
+  }
+  return 0;
+}
+
+std::wstring install_footprint_label() {
+  if (g.plan.meta.install_size == 0) return std::wstring();
+  std::wstring label = L"Needs " + format_bytes(g.plan.meta.install_size);
+  const uint64_t free_bytes = free_space_bytes(g.installDir);
+  if (free_bytes > 0) label += L"  \u00B7  " + format_bytes(free_bytes) + L" free";
+  return label;
+}
+
+std::wstring progress_file_label(float max_width) {
+  if (!g.busy || g.progressFile.empty()) return std::wstring();
+  const int pct =
+      static_cast<int>(std::lround(std::clamp(g.progressFileFraction, 0.0f, 1.0f) * 100.0f));
+  return fit_middle(g.progressFile + L"  \u00B7  " + std::to_wstring(pct) + L"%",
+                    g.captionFmt.Get(), max_width);
+}
+
 std::wstring version_label() {
   std::wstring pattern = lookup_key(keys::kCommonVersion);
   if (pattern.empty()) pattern = L"Version {0}";
@@ -1363,14 +1415,16 @@ void render_panel(const Layout& l, const Scene& s, bool has_progress) {
     const float cy = l.panel.top + ph * 0.30f;
     const float stage_top = cy + ph * 0.18f;
     const float hint_top = stage_top + 26.0f;
-    const float steps_top = hint_top + 26.0f;
+    const float inner = l.panel.right - l.panel.left - 24.0f;
+    const std::wstring file_label =
+        g.theme.show_scope ? progress_file_label(inner) : std::wstring();
+    const float steps_top = hint_top + (file_label.empty() ? 26.0f : 46.0f);
     draw_progress(cx, cy, g.theme.ring_radius, g.shown);
     int pct = static_cast<int>(std::lround(std::clamp(g.shown, 0.0f, 1.0f) * 100.0f));
     std::wstring pattern = lookup_key(keys::kProgressPercent);
     if (pattern.empty()) pattern = L"{0}%";
     draw_text(format_percent(pattern, pct), g.percentFmt.Get(), percent_text_rect(cx, cy),
               g.textBrush.Get(), true, true);
-    const float inner = l.panel.right - l.panel.left - 24.0f;
     std::wstring stage_value = stage_text(g.busy ? g.stage : 3);
     if (g.busy && !g.snapshotMode && g.busyStart > 0.0 && g.shown > 0.03f && g.stage == 2) {
       const double elapsed = (now_ms() - g.busyStart) / 1000.0;
@@ -1386,8 +1440,15 @@ void render_panel(const Layout& l, const Scene& s, bool has_progress) {
               D2D1::RectF(cx - inner * 0.5f, stage_top, cx + inner * 0.5f, stage_top + 24.0f),
               g.mutedBrush.Get(), true, true);
     if (g.busy && g.theme.show_scope) {
+      if (!file_label.empty()) {
+        draw_text(file_label, g.captionFmt.Get(),
+                  D2D1::RectF(cx - inner * 0.5f, hint_top, cx + inner * 0.5f, hint_top + 20.0f),
+                  g.mutedBrush.Get(), true, true);
+      }
       draw_text(fit_middle(cancel_hint(), g.captionFmt.Get(), inner), g.captionFmt.Get(),
-                D2D1::RectF(cx - inner * 0.5f, hint_top, cx + inner * 0.5f, hint_top + 22.0f),
+                D2D1::RectF(cx - inner * 0.5f, hint_top + (file_label.empty() ? 0.0f : 20.0f),
+                            cx + inner * 0.5f,
+                            hint_top + (file_label.empty() ? 22.0f : 42.0f)),
                 g.mutedBrush.Get(), true, true);
     }
     draw_steps(cx, steps_top, inner);
@@ -1486,11 +1547,20 @@ void render_progress_block(const Layout& l, float& y, bool in_panel) {
             D2D1::RectF(cx - 140.0f, cy + 80.0f, cx + 140.0f, cy + 104.0f), g.mutedBrush.Get(),
             true, true);
   if (g.busy) {
+    const std::wstring file_label =
+        g.theme.show_scope ? progress_file_label(std::min(l.width, 300.0f)) : std::wstring();
+    if (!file_label.empty()) {
+      draw_text(file_label, g.captionFmt.Get(),
+                D2D1::RectF(cx - 150.0f, cy + 108.0f, cx + 150.0f, cy + 128.0f),
+                g.mutedBrush.Get(), true, true);
+    }
     draw_text(cancel_hint(), g.captionFmt.Get(),
-              D2D1::RectF(cx - 150.0f, cy + 110.0f, cx + 150.0f, cy + 132.0f),
+              D2D1::RectF(cx - 150.0f, cy + (file_label.empty() ? 110.0f : 128.0f),
+                          cx + 150.0f, cy + (file_label.empty() ? 132.0f : 148.0f)),
               g.mutedBrush.Get(), true, true);
   }
-  draw_steps(cx, cy + 144.0f, std::min(l.width, g.width - 80.0f));
+  draw_steps(cx, cy + (g.busy && !g.progressFile.empty() ? 166.0f : 144.0f),
+             std::min(l.width, g.width - 80.0f));
   y += 304.0f;
 }
 
@@ -1862,6 +1932,13 @@ void render_scene() {
               y += h + 12.0f;
             }
           }
+          const std::wstring footprint = install_footprint_label();
+          if (!footprint.empty()) {
+            draw_text(footprint, g.captionFmt.Get(),
+                      D2D1::RectF(l.left, y - 4.0f, l.left + l.width, y + 14.0f),
+                      g.mutedBrush.Get(), false, true);
+            y += 16.0f;
+          }
           break;
         }
         if (first_text) {
@@ -2044,6 +2121,10 @@ void render_scene() {
   }
   if (!g.busy && !g.uninstall && g.done && s->id == kSceneFinish && !g.installDir.empty()) {
     extra_button(optional_label("finish.open_folder", L"Open folder"), 1003, 140.0f, true);
+  }
+  if (!g.busy && !g.uninstall && g.done && s->id == kSceneFinish && g.rebootRecommended &&
+      !g.cfg.install.noRestart && !g.cfg.install.sandbox && !g.cfg.install.devPreview) {
+    extra_button(optional_label("finish.restart", L"Restart now"), 1006, 124.0f, true);
   }
   if (!g.busy && g.failed && s->id == kSceneFailure) {
     extra_button(optional_label("failure.copy_details", L"Copy error details"), 1004, 172.0f,
@@ -2258,6 +2339,8 @@ int render_snapshot(const std::wstring& out_path) {
     g.fraction = static_cast<float>(g.cfg.snapshot_percent) / 100.0f;
     g.shown = overall_fraction(g.stage, g.fraction);
     g.cancelling = g.cfg.snapshot_cancelling;
+    g.progressFile = g.cfg.snapshot_file;
+    g.progressFileFraction = std::clamp(g.cfg.snapshot_percent / 100.0f, 0.0f, 1.0f);
   }
   // Snapshots represent the steady state of the scene they show, so Finish
   // and Failure expose their done/failed runtime actions.
@@ -2637,6 +2720,8 @@ void start_install() {
   g.progressTo = 0.0f;
   g.progressT = 1.0f;
   g.failureText.clear();
+  g.progressFile.clear();
+  g.progressFileFraction = 0.0f;
   g.exitCode = 1603;
   g.busyStart = now_ms();
   go_scene(progress_scene());
@@ -2655,6 +2740,10 @@ void start_install() {
     p.bytes = [](float fraction) {
       PostMessageW(g.hwnd, kMsgProgress, 2,
                    static_cast<LPARAM>(std::lround(fraction * 10000.0f)));
+    };
+    p.file = [](const std::wstring& path, float fraction) {
+      auto* msg = new ProgressFileMsg{path, fraction};
+      if (!PostMessageW(g.hwnd, kMsgProgressFile, 0, reinterpret_cast<LPARAM>(msg))) delete msg;
     };
     p.cancelled = []() { return g.cancelFlag.load(); };
     auto* result = new InstallResult(run_install(g.plan, g.archive, opts, p));
@@ -2819,6 +2908,10 @@ void on_action(uint16_t action) {
       break;
     case 1004:
       copy_error_details();
+      break;
+    case 1006:
+      ExitWindowsEx(EWX_REBOOT | EWX_FORCEIFHUNG, 0);
+      DestroyWindow(g.hwnd);
       break;
     case 1005: {
       const std::wstring path = log_path();
@@ -3673,6 +3766,17 @@ LRESULT CALLBACK wnd_proc(HWND window, UINT message, WPARAM wparam, LPARAM lpara
         }
       }
       break;
+
+    case kMsgProgressFile: {
+      auto* msg = reinterpret_cast<ProgressFileMsg*>(lparam);
+      if (msg) {
+        g.progressFile = msg->path;
+        g.progressFileFraction = msg->fraction;
+        delete msg;
+        InvalidateRect(window, nullptr, FALSE);
+      }
+      return 0;
+    }
 
     case kMsgProgress:
       g.stage = static_cast<int>(wparam);

@@ -124,6 +124,7 @@ struct Meta {
   std::string help_url;         // optional meta tag 12
   uint32_t min_windows_build = 0;  // optional meta tag 13
   std::string license_text;        // optional meta tag 14
+  uint64_t install_size = 0;       // optional meta tag 15
 };
 
 struct Op {

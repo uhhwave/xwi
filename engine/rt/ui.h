@@ -36,6 +36,8 @@ struct UiConfig {
   int snapshot_stage = 0;
   int snapshot_percent = 0;
   bool snapshot_cancelling = false;
+  // Optional current file label shown on progress snapshots (QA).
+  std::wstring snapshot_file;
   // Non-empty: render once into a hidden window and write the accessible
   // children (name|role|action per line) to this path, then exit (test hook).
   std::wstring a11y_probe;

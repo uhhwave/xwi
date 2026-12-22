@@ -57,10 +57,12 @@ Working end to end:
 Runtime behavior: per-user installs without elevation (or per-machine with
 UAC), an optional scrollable license agreement with an acceptance gate
 (`/S` implies acceptance), preflight checks (path shape, write access, free space) with inline
-Options errors, existing-install update notice, journal-before-side-effect WAL
-in `unins000.dat`, three-step progress with explicit Cancel and a disabled
-rollback state, rollback on cancel or failure, Finish handoff (version,
-shared launch preference, Open folder) and Failure reassurance with Copy error
+Options errors and a live size/free-space line, existing-install update notice,
+journal-before-side-effect WAL in `unins000.dat`, three-step progress with
+per-file detail, ETA, explicit Cancel and a disabled rollback state, rollback
+on cancel or failure, Finish handoff (version, shared launch preference, Open
+folder and Restart now when a prerequisite requested a reboot) and Failure
+reassurance with Copy error
 details, ARP metadata (`EstimatedSize`, `InstallDate`, optional `url` /
 `help_url`), reverse-order uninstall with Cancel/resume and delayed
 self-delete, system and user locales (English, German), light/dark, high

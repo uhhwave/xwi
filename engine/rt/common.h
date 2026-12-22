@@ -77,6 +77,7 @@ const Tlv* find_tlv(const std::vector<Tlv>& fields, uint16_t tag, bool* duplicat
 bool value_str(const Tlv& field, std::string& out);
 bool value_u16(const Tlv& field, uint16_t& out);
 bool value_u32(const Tlv& field, uint32_t& out);
+bool value_u64(const Tlv& field, uint64_t& out);
 bool value_f32(const Tlv& field, float& out);
 
 // BLAKE3-256, streaming, unkeyed.

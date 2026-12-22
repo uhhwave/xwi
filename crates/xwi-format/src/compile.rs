@@ -797,6 +797,13 @@ pub fn compile(
             help_url: manifest.app.help_url.clone(),
             min_windows_build: manifest.preflight.min_windows_build.unwrap_or(0),
             license_text: project.license_text.clone(),
+            install_size: files
+                .iter()
+                .map(|f| match &f.source {
+                    EntrySource::Payload { size, .. } => *size,
+                    EntrySource::Uninstaller => 0,
+                })
+                .sum(),
         },
         ops,
         scenes: build_scenes(project)?,
