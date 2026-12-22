@@ -100,7 +100,8 @@ swatches in the sidebar switch between four Studio themes — `Midnight`,
 "studioTheme": "midnight" }`) and restored on launch.
 
 - **Basics (Project)** — `xwi.toml` manifest, install layout, payload folder,
-  icon, shortcuts, **Before installing** (minimum Windows build + prerequisite
+  icon, shortcuts, **License agreement** (optional text file or inline terms,
+  shown as a real scene 2 preview), **Before installing** (minimum Windows build + prerequisite
   commands), **File types** (associations with `verb = command` lines) and
   **After installing** (run-after command with optional prompt), plus archive
   mode/slice size and signing profile. Payload/icon pickers are native

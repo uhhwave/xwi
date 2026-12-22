@@ -4,7 +4,7 @@ import {
   SCENE_IDS, SCENE_NAMES, SCENE_LAYOUTS, ELEMENT_KINDS, ACTIONS, STYLES, openModal, isFriendly, defaultLocaleId,
 } from './lib.js';
 
-const BIND_OPTIONS = ['progress', 'stage', 'percent', 'failure', 'install_dir'];
+const BIND_OPTIONS = ['progress', 'stage', 'percent', 'failure', 'install_dir', 'license'];
 const KIND_LABELS = {
   text: 'Text', button: 'Button', checkbox: 'Checkbox', progress: 'Progress bar',
   image: 'Image', link: 'Link', card: 'Card', spacer: 'Spacer',
@@ -15,14 +15,18 @@ const ACTION_LABELS = {
 };
 const BIND_LABELS = {
   none: 'None', progress: 'Live progress', stage: 'Current stage name', percent: 'Percent complete',
-  failure: 'Error message', install_dir: 'Install folder path',
+  failure: 'Error message', install_dir: 'Install folder path', license: 'License text box',
 };
 const STYLE_LABELS = { default: 'Normal text', eyebrow: 'Small step label', detail: 'Supporting detail' };
 const LAYOUT_LABELS = {
   centered: 'Centered', 'hero-left': 'Large header on the left', split: 'Two columns', compact: 'Compact',
 };
+const NAMES = { ...SCENE_NAMES, 2: 'License' };
+const sceneIds = () => (state.data?.manifest?.license ? ['1', '2', ...SCENE_IDS.slice(1)] : SCENE_IDS);
+
 const SCENE_DESCRIPTIONS = {
   1: 'First screen: welcomes people and explains what setup will do.',
+  2: 'Shows your license agreement with an acceptance checkbox before options.',
   3: 'Lets people review the install folder and options.',
   4: 'Shows progress while files are installed.',
   5: 'Shown when installation finished successfully.',
@@ -258,7 +262,7 @@ function overrideEditor(id, sc, friendly) {
 export function renderScenes() {
   if (!state.data) return '';
   const friendly = isFriendly();
-  if (!SCENE_IDS.includes(state.editScene)) state.editScene = '1';
+  if (!sceneIds().includes(state.editScene)) state.editScene = '1';
   const { id, sc } = currentOverride();
   const required = state.schema.required_keys || [];
   return `<div class="hero">
@@ -273,10 +277,10 @@ export function renderScenes() {
 
     <div class="card">
       <div class="scene-pick-row" role="tablist" aria-label="Installer scenes">
-        ${SCENE_IDS.map((sid) => {
+        ${sceneIds().map((sid) => {
           const custom = !!overrideFor(sid);
           return `<button type="button" class="pill ${sid === id ? 'active' : ''}" role="tab" aria-selected="${sid === id}" data-scene-pick="${sid}">
-            ${esc(SCENE_NAMES[sid])}${custom ? ' <span class="tag accent">custom</span>' : ''}
+            ${esc(NAMES[sid])}${custom ? ' <span class="tag accent">custom</span>' : ''}
           </button>`;
         }).join('')}
       </div>
@@ -289,7 +293,7 @@ export function renderScenes() {
       <div class="card-head"><div><h2>Scene rules</h2><div class="hint">Enforced by <span class="mono">xwi-format</span> validation (exit 2 on build).</div></div></div>
       <div class="two-col">
         <ul class="rule-list">
-          <li>Scene ids are <span class="mono">1</span>, <span class="mono">3</span>, <span class="mono">4</span>, <span class="mono">5</span> and <span class="mono">8</span>; layouts are <span class="mono">centered</span>, <span class="mono">hero-left</span>, <span class="mono">split</span> or <span class="mono">compact</span>.</li>
+          <li>Scene ids are <span class="mono">1</span>, <span class="mono">3</span>, <span class="mono">4</span>, <span class="mono">5</span> and <span class="mono">8</span> (<span class="mono">2</span> when <span class="mono">[license]</span> is set); layouts are <span class="mono">centered</span>, <span class="mono">hero-left</span>, <span class="mono">split</span> or <span class="mono">compact</span>.</li>
           <li>Element kinds: ${ELEMENT_KINDS.map((k) => `<span class="mono">${k}</span>`).join(', ')}.</li>
           <li>Button actions: ${ACTIONS.map((k) => `<span class="mono">${k}</span>`).join(', ')}.</li>
         </ul>
@@ -373,7 +377,7 @@ document.addEventListener('click', async (e) => {
     state.editScene = id;
     markEdited();
     await revalidateAndRender();
-    toast(`Screen ${SCENE_NAMES[id] || id} customized`, 'The built-in design was copied into your project; edit it freely.', 'ok');
+    toast(`Screen ${NAMES[id] || id} customized`, 'The built-in design was copied into your project; edit it freely.', 'ok');
     return;
   }
 
@@ -382,10 +386,10 @@ document.addEventListener('click', async (e) => {
     const m = state.data.manifest;
     const friendly = isFriendly();
     openModal({
-      title: `Reset ${SCENE_NAMES[id] || 'screen'} to the built-in design?`,
+      title: `Reset ${NAMES[id] || 'screen'} to the built-in design?`,
       text: friendly
-        ? `Your custom items for this screen are removed when you save, restoring the original ${SCENE_NAMES[id] || id} screen.`
-        : `The [scenes.${id}] override is removed when you save, restoring the compiler's built-in ${SCENE_NAMES[id] || id} scene.`,
+        ? `Your custom items for this screen are removed when you save, restoring the original ${NAMES[id] || id} screen.`
+        : `The [scenes.${id}] override is removed when you save, restoring the compiler's built-in ${NAMES[id] || id} scene.`,
       buttons: [
         { label: friendly ? 'Use built-in screen' : 'Reset to built-in', kind: 'danger', onClick: async () => {
           if (m.scenes && typeof m.scenes === 'object') {
@@ -394,7 +398,7 @@ document.addEventListener('click', async (e) => {
           }
           markEdited();
           await revalidateAndRender();
-          toast(`${SCENE_NAMES[id] || 'Screen'} reset`, 'Now uses the built-in design.', 'info');
+          toast(`${NAMES[id] || 'Screen'} reset`, 'Now uses the built-in design.', 'info');
         } },
         { label: 'Cancel', cancel: true },
       ],

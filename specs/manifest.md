@@ -69,6 +69,9 @@ open = '"${INSTALLDIR}\\AcmeStudio.exe" "%1"'
 command = '"${INSTALLDIR}\\tools\\first-run.exe"'
 args = "--first-run"          # optional; empty = split from command
 prompt = false                # optional, ask before running
+
+[license]                     # optional, adds scene 2 between welcome and options
+file = "LICENSE.txt"          # OR inline `text`, not both; UTF-8, <= 64 KiB
 ```
 
 ### Field rules
@@ -116,6 +119,13 @@ prompt = false                # optional, ask before running
 - `run_after.command`: 1..=1024 printable characters; `args` at most 2048;
   `prompt` asks for confirmation. Emits `RUN_ON_FINISH` (op flag bit 0 when
   prompting). Ignored in silent mode, `/NOLAUNCH`, sandbox and dev previews.
+- `license.file`: safe project-relative path to a UTF-8 plain-text document,
+  at most 64 KiB, no control characters other than newlines and tabs; a UTF-8
+  BOM and CRLF endings are normalized away. `license.text` is an inline
+  alternative with the same limits. `file` and `text` are mutually exclusive.
+  Only one is needed; the resolved text travels in plan meta tag 14 so setup
+  never reads a loose license file at install time. `/S` (silent) implies
+  acceptance of the license.
 - `${INSTALLDIR}` in prerequisite, association verb and run-after command
   strings expands to the resolved install directory. Other `%VAR%` tokens are
   expanded with `GetEnvironmentVariableW`; `%1` in association commands is
@@ -133,7 +143,7 @@ an archive index without any other user input:
 
 1. **Meta**: from `[app]` and `[install].dir` / `launch` /
    `icon_resource_id`, plus `[preflight].min_windows_build` (optional meta tag
-   13).
+   13) and the resolved `[license]` text (optional meta tag 14).
 2. **Ops**, in order:
    - `PREREQ` for each `[[prerequisites]]` entry, first in the op list; the
      runtime executes them before any machine change.
@@ -148,7 +158,9 @@ an archive index without any other user input:
    - `RUN_ON_FINISH` for `[run_after]` when `command` is set.
    ARP/uninstall registration is runtime behavior (see `plan-format.md`).
 3. **Scenes**: the built-in v1 scenes below, using the string keys listed.
-   The uninstall scene (7) lives in the engine, not in the plan.
+   Scene 2 (license) is included only when `[license]` is configured; its
+   `text` element carries bind `license`. The uninstall scene (7) lives in the
+   engine, not in the plan.
 4. **Theme**: resolved color tokens and numbers from the theme file.
 5. **Locales**: every locale file compiled; default locale first; string IDs
    derived from keys as described in `plan-format.md`.
@@ -163,6 +175,7 @@ an archive index without any other user input:
 | Scene | Layout | Elements (kind, text key, action/bind/style) |
 |---|---|---|
 | 1 welcome | split | TEXT `welcome.step` (style `eyebrow`); TEXT `welcome.title`; TEXT `welcome.body`; TEXT `welcome.details` (style `detail`); BUTTON `welcome.continue` action next; BUTTON `welcome.cancel` action cancel |
+| 2 license (only with `[license]`) | split | TEXT `license.step` (style `eyebrow`); TEXT `license.title`; TEXT `license.body`; TEXT bind `license` (scrollable document from meta tag 14); CHECKBOX `license.accept`; BUTTON `options.back` action back; BUTTON `options.cancel` action cancel; BUTTON `license.continue` action next |
 | 3 options | split | TEXT `options.step` (style `eyebrow`); TEXT `options.title`; TEXT `options.body`; TEXT `options.dir` (bind `install_dir`, shows the expanded install path); BUTTON `options.browse` action browse (drawn inside the location field; opens the folder picker titled `options.browse_title`); CHECKBOX `options.launch`; TEXT `options.before_install` (style `detail`); BUTTON `options.back` action back; BUTTON `options.cancel` action cancel; BUTTON `options.install` action install |
 | 4 progress | split | TEXT `progress.title`; PROGRESS bind `progress`; TEXT bind `stage`; TEXT bind `percent` |
 | 5 finish | centered | TEXT `finish.title`; TEXT `finish.body`; CHECKBOX `finish.launch`; BUTTON `finish.close` action close |
@@ -185,8 +198,8 @@ and dev-preview modes, where the install target is fixed.
 
 Any built-in scene can be customized in `xwi.toml`. Omitted fields keep the
 built-in value; a non-empty `elements` list replaces the whole element list in
-display order. Scene ids are strings: `1` welcome, `3` options, `4` progress,
-`5` finish, `8` failure.
+display order. Scene ids are strings: `1` welcome, `2` license (only when
+`[license]` is set), `3` options, `4` progress, `5` finish, `8` failure.
 
 ```toml
 [scenes."1"]
@@ -205,7 +218,7 @@ elements = [
 `card`, `spacer`. `button` and `checkbox` require a `key`; any `key` that is
 present must be one of the required locale keys below. `action` is `next`,
 `back`, `install`, `cancel`, `close`, `retry` or `browse`. `bind` is
-`none`, `progress`, `stage`, `percent`, `failure` or `install_dir`. `style` is
+`none`, `progress`, `stage`, `percent`, `failure`, `install_dir` or `license`. `style` is
 `default`, `eyebrow` (small step label above the title) or `detail` (supporting
 list below the body).
 
@@ -214,7 +227,8 @@ problem names the full TOML path, e.g.
 `xwi.toml: scenes.1.elements[2].action: ...`:
 
 - scene id is one of `1`, `3`, `4`, `5`, `8` written as a plain decimal
-  number (`"01"`, `"2"`, `"license"` are rejected);
+  number (`"01"`, `"license"` are rejected); `2` is accepted only when
+  `[license]` is configured;
 - `layout` must be `centered`, `hero-left`, `split` or `compact`;
 - `kind`, `action`, `bind`, `style` and `key` must be in the sets above, and a
   `button` or `checkbox` without `key` is rejected;
@@ -252,7 +266,15 @@ them. `xwi new` includes them in its generated starter locale:
 progress.cancel          progress.cancelling   uninstall.cancel_hint
 finish.open_folder       failure.copy_details  failure.copied
 failure.open_log
+license.step             license.title         license.body
+license.accept           license.continue      license.required
 ```
+
+The license screen uses those optional keys with English fallbacks; its
+acceptance checkbox is unchecked initially and gates the primary **Accept &
+continue** button until checked. The document scrolls with the mouse wheel,
+drag, Page Up/Down and arrow keys, and is exposed through the accessibility
+description.
 
 Built-in runtime behavior layered over the scenes: the progress page shows a
 three-step indicator (Preparing, Extracting files, Finishing up) and an

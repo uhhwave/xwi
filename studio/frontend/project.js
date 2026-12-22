@@ -98,7 +98,40 @@ function parityCards(friendly, m) {
       return `<option value="${esc(v)}" ${floor === v ? 'selected' : ''}>${esc(label)}</option>`;
     }).join('');
 
+  const license = m.license || {};
+  const licenseFile = license.file || '';
+  const licenseInline = license.text || '';
+
   return `
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <h2>${friendly ? 'License agreement' : 'License screen (scene 2)'}</h2>
+          <div class="hint">${friendly ? 'Optionally show your terms with a scrollable box and an acceptance check before setup continues.' : 'Optional scene 2 and plan meta tag 14. /S implies acceptance.'}</div>
+        </div>
+        ${(licenseFile || licenseInline) ? '<button type="button" class="btn tiny danger" data-license-clear>Remove</button>' : ''}
+      </div>
+      <div class="field">
+        <label>${friendly ? 'Terms file' : 'License file (project-relative UTF-8)'}</label>
+        <div class="control-col">
+          <div class="row">
+            <input type="text" class="mono" data-mpath="license.file" data-mkind="omit-empty" value="${esc(licenseFile)}" placeholder="LICENSE.txt" spellcheck="false" autocomplete="off" aria-label="License file">
+            <button type="button" class="btn tiny" data-pick="license">Choose file…</button>
+          </div>
+          <div class="hint-line">${friendly ? 'A plain text file inside your project folder, such as LICENSE.txt.' : 'Mutually exclusive with inline text; up to 64 KiB, embedded in the plan.'}</div>
+        </div>
+      </div>
+      <div class="expert-only">
+        <div class="field">
+          <label for="mp-license-text">Inline license text</label>
+          <div class="control-col">
+            <textarea id="mp-license-text" class="mono" rows="4" data-mpath="license.text" data-mkind="omit-empty" placeholder="Paste your license terms here…" spellcheck="false">${esc(licenseInline)}</textarea>
+            <div class="hint-line">Alternative to <span class="mono">file</span>. Setting one clears the other.</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <div class="card">
       <div class="card-head">
         <div>
@@ -425,6 +458,12 @@ function applyManifestInput(el) {
   if (!state.data || !el.dataset.mpath) return;
   const { value, remove } = coerce(el);
   manifestSet(el.dataset.mpath, value, remove);
+  // License file and inline text are mutually exclusive.
+  if (!remove && el.dataset.mpath === 'license.file' && value) {
+    manifestSet('license.text', '', true);
+  } else if (!remove && el.dataset.mpath === 'license.text' && value) {
+    manifestSet('license.file', '', true);
+  }
   // In Friendly mode the technical app id is hidden. Keep the generated
   // com.example.* id following the app name so new projects stay tidy.
   if (isFriendly() && el.dataset.mpath === 'app.name') {
@@ -489,7 +528,26 @@ document.addEventListener('click', async (e) => {
       manifestSet('install.icon', toProjectRelative(picked));
       markEdited();
       requestRerender();
+    } else if (kind === 'license') {
+      const picked = await invoke('pick_file', { title: 'Choose license text file', start: absOf(m.license?.file), extensions: ['txt', 'md'] });
+      if (!picked) return;
+      const rel = toProjectRelative(picked);
+      if (rel.startsWith('..') || /^[A-Za-z]:/.test(rel)) {
+        toast('License file must be in your project', 'Copy the license text file into the project folder and choose it again.', 'error');
+        return;
+      }
+      manifestSet('license.file', rel);
+      manifestSet('license.text', '', true);
+      markEdited();
+      requestRerender();
     }
+    return;
+  }
+
+  if (btn.hasAttribute('data-license-clear')) {
+    delete state.data.manifest.license;
+    markEdited();
+    requestRerender();
     return;
   }
 

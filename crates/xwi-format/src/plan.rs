@@ -121,6 +121,8 @@ pub mod bind {
     pub const PERCENT: u32 = 3;
     pub const FAILURE: u32 = 4;
     pub const INSTALL_DIR: u32 = 5;
+    /// Scrollable license text (optional plan meta tag 14).
+    pub const LICENSE: u32 = 6;
 }
 
 /// String keys every locale must define (see `specs/manifest.md`).
@@ -167,6 +169,13 @@ pub mod keys {
     /// Concrete "what happens" lists rendered as detail text.
     pub const WELCOME_DETAILS: &str = "welcome.details";
     pub const OPTIONS_BEFORE_INSTALL: &str = "options.before_install";
+    /// Optional keys for the license screen (English fallbacks in the runtime).
+    pub const LICENSE_STEP: &str = "license.step";
+    pub const LICENSE_TITLE: &str = "license.title";
+    pub const LICENSE_BODY: &str = "license.body";
+    pub const LICENSE_ACCEPT: &str = "license.accept";
+    pub const LICENSE_CONTINUE: &str = "license.continue";
+    pub const LICENSE_REQUIRED: &str = "license.required";
 
     /// Every key required in every locale table.
     pub const REQUIRED: &[&str] = &[
@@ -348,6 +357,8 @@ pub struct Meta {
     pub help_url: String,
     /// Optional minimum Windows build number (`meta` tag 13, omitted when 0).
     pub min_windows_build: u32,
+    /// Optional UTF-8 license document (`meta` tag 14, omitted when empty).
+    pub license_text: String,
 }
 
 // ---------------------------------------------------------------------------
@@ -861,7 +872,18 @@ impl Plan {
                     });
                 }
                 if let Some(text_id) = element.props.text_id {
-                    if default_locale.get(text_id).is_none() {
+                    // Optional scene keys fall back to English in the runtime so
+                    // existing locale files stay valid when a license is added.
+                    let optional = [
+                        keys::LICENSE_STEP,
+                        keys::LICENSE_TITLE,
+                        keys::LICENSE_BODY,
+                        keys::LICENSE_ACCEPT,
+                        keys::LICENSE_CONTINUE,
+                    ]
+                    .iter()
+                    .any(|key| string_id(key) == text_id);
+                    if default_locale.get(text_id).is_none() && !optional {
                         return Err(FormatError::Unresolved {
                             what: "text_id",
                             value: format!(
@@ -1263,6 +1285,9 @@ fn encode_meta(meta: &Meta) -> Vec<u8> {
     }
     if meta.min_windows_build != 0 {
         put_tlv1(&mut out, 13, &u32_payload(meta.min_windows_build));
+    }
+    if !meta.license_text.is_empty() {
+        put_tlv1(&mut out, 14, &str_payload(&meta.license_text));
     }
     out
 }
@@ -1770,6 +1795,9 @@ fn decode_meta(payload: &[u8]) -> Result<Meta> {
         url: wire::field_str(&fields, 11, "meta.url")?.unwrap_or("").to_string(),
         help_url: wire::field_str(&fields, 12, "meta.help_url")?.unwrap_or("").to_string(),
         min_windows_build: wire::field_u32(&fields, 13, "meta.min_windows_build")?.unwrap_or(0),
+        license_text: wire::field_str(&fields, 14, "meta.license_text")?
+            .unwrap_or("")
+            .to_string(),
     })
 }
 
@@ -2383,6 +2411,7 @@ mod tests {
                 url: String::new(),
                 help_url: String::new(),
                 min_windows_build: 0,
+                license_text: String::new(),
             },
             ops: vec![
                 Op::new(OpKind::CreateDir {

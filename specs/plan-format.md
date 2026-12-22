@@ -76,7 +76,7 @@ Strings are `length u32 | bytes` (UTF-8, no NUL). Enums are u16. Colors are
 Required fields:
 
 Each meta payload is a sequence of TLV fields. Tags 1-10 are required and each
-appears exactly once; optional tags 11-13 appear at most once, omitted when
+appears exactly once; optional tags 11-14 appear at most once, omitted when
 empty/zero (older readers skip unknown tags, so emitting them stays within
 plan v2).
 Types are encoded directly as the tag payload (string as `length u32 | bytes`,
@@ -97,6 +97,7 @@ u16 as 2 bytes, u32 as 4 bytes).
 | 11 | url | string, optional; omitted when empty (apps & features `URLInfoAbout`) |
 | 12 | help_url | string, optional; omitted when empty (apps & features `HelpLink`) |
 | 13 | min_windows_build | u32, optional; omitted when 0 (`RtlGetVersion().dwBuildNumber` floor) |
+| 14 | license_text | string (UTF-8), optional; omitted when empty; embedded license document shown on scene 2 |
 
 ## Ops section
 
@@ -196,10 +197,13 @@ appear in child order. Element props are TLV records:
 
 Element header `flags` and prop 5 `flags` are reserved and written as 0 in v1;
 the runtime ignores unknown bits. Elements without text omit `text_id`.
-`text_id` must resolve in the default locale.
+`text_id` must resolve in the default locale, except the optional `license.*`
+step/title/body/accept/continue keys, which fall back to English in the
+runtime so older locale tables remain valid.
 
 `bind` values: 0 none, 1 overall progress (0..1), 2 stage text, 3 percent text,
-4 failure detail, 5 install directory path. Unknown `bind` values are treated
+4 failure detail, 5 install directory path, 6 scrollable license document
+(from meta tag 14). Unknown `bind` values are treated
 as 0. `style_id` 0 is the theme default, 1 is an eyebrow (step label), 2 is detail
 text; other values are reserved. `icon_id` 0 is none. Button
 `action`: 0 none, 1 next, 2 back, 3 install, 4 cancel, 5 close, 6 retry,

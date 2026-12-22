@@ -23,7 +23,7 @@ function loadPrefs() {
 }
 const savedPrefs = loadPrefs();
 export const SCENE_IDS = ['1', '3', '4', '5', '8'];
-export const SCENE_NAMES = { 1: 'Welcome', 3: 'Options', 4: 'Progress', 5: 'Finish', 8: 'Failure' };
+export const SCENE_NAMES = { 1: 'Welcome', 2: 'License', 3: 'Options', 4: 'Progress', 5: 'Finish', 8: 'Failure' };
 export const SCENE_LAYOUTS = ['centered', 'hero-left', 'split', 'compact'];
 // Fallback gallery (real data comes from the backend `theme_presets` command,
 // which resolves the built-in presets with the real theme engine).

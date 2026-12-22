@@ -55,7 +55,8 @@ Working end to end:
 - `xwi schema` — JSON Schema for `xwi.toml`
 
 Runtime behavior: per-user installs without elevation (or per-machine with
-UAC), preflight checks (path shape, write access, free space) with inline
+UAC), an optional scrollable license agreement with an acceptance gate
+(`/S` implies acceptance), preflight checks (path shape, write access, free space) with inline
 Options errors, existing-install update notice, journal-before-side-effect WAL
 in `unins000.dat`, three-step progress with explicit Cancel and a disabled
 rollback state, rollback on cancel or failure, Finish handoff (version,
@@ -87,7 +88,9 @@ matching on top of the same theme files - see
 (`[preflight].min_windows_build`), optional prerequisite commands
 (`[[prerequisites]]`, op 9), file associations (`[[associations]]`, op 7) and a
 run-after-install command (`[run_after]`, op 10), all exposed as plain Studio
-cards on Basics. Next on the roadmap: **v1.3** (simple update feed check).
+cards on Basics. **v1.3** adds an optional license/EULA screen (`[license]`,
+scene 2 with scrollable terms and an acceptance check) and Finish-page update
+check-and-link.
 Out of scope for v1:
 MSI/MSIX authoring, services, COM/ActiveX, SQL/IIS/ODBC, merge modules, a
 WebView2/Tauri installer runtime, ARM64 stubs, RTL/CJK shaping and delta

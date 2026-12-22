@@ -16,6 +16,8 @@ use crate::paths::validate_index_path;
 
 pub const MANIFEST_VERSION: u32 = 1;
 pub const MAX_ICON_BYTES: u64 = 1024 * 1024;
+/// UTF-8 byte limit for the license document embedded in plan meta tag 14.
+pub const MAX_LICENSE_BYTES: usize = 64 * 1024;
 pub const MAX_SHORTCUTS: usize = 16;
 pub const MAX_PREREQUISITES: usize = 16;
 pub const MAX_ASSOCIATIONS: usize = 32;
@@ -51,9 +53,30 @@ pub struct Manifest {
     /// Optional command run after installation finishes (op 10).
     #[serde(default, skip_serializing_if = "RunAfterSection::is_empty")]
     pub run_after: RunAfterSection,
+    /// Optional license agreement shown on scene 2 before Options.
+    #[serde(default, skip_serializing_if = "LicenseSection::is_empty")]
+    pub license: LicenseSection,
     /// Optional scene overrides, keyed by numeric built-in scene id.
     #[serde(default)]
     pub scenes: BTreeMap<String, SceneOverride>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LicenseSection {
+    /// Project-relative UTF-8 text file (e.g. `LICENSE.txt`). Mutually
+    /// exclusive with `text`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// Inline license text. Mutually exclusive with `file`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+impl LicenseSection {
+    pub fn is_empty(&self) -> bool {
+        self.file.is_none() && self.text.is_none()
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -456,6 +479,14 @@ fn printable(text: &str) -> bool {
     !text.chars().any(|c| (c as u32) < 0x20 || c == '\u{7F}')
 }
 
+/// License documents allow line breaks and tabs, but no other control chars.
+pub fn printable_license(text: &str) -> bool {
+    !text.chars().any(|c| {
+        let cp = c as u32;
+        (cp < 0x20 && c != '\n' && c != '\r' && c != '\t') || cp == 0x7F
+    })
+}
+
 fn validate_output_name(name: &str) -> bool {
     !name.is_empty()
         && name
@@ -814,22 +845,71 @@ impl Manifest {
             }
         }
 
+        // [license] — plain UTF-8 text, from a project-relative file or inline.
+        let license = &self.license;
+        if license.file.is_some() && license.text.is_some() {
+            push("license", "file and text are mutually exclusive".into());
+        }
+        if let Some(file) = &license.file {
+            if normalize_relative(file).is_none() {
+                push(
+                    "license.file",
+                    format!("`{file}` must be a safe relative path inside the project"),
+                );
+            } else {
+                match std::fs::read(base_dir.join(file)) {
+                    Ok(bytes) if bytes.len() > MAX_LICENSE_BYTES => push(
+                        "license.file",
+                        format!(
+                            "`{file}` is {} bytes; the limit is {MAX_LICENSE_BYTES} bytes",
+                            bytes.len()
+                        ),
+                    ),
+                    Ok(bytes) => match std::str::from_utf8(bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes)) {
+                        Ok(text) if !text.trim().is_empty() && printable_license(text) => {}
+                        Ok(_) => push(
+                            "license.file",
+                            format!("`{file}` must be non-empty UTF-8 text without control characters"),
+                        ),
+                        Err(e) => push("license.file", format!("`{file}` is not valid UTF-8: {e}")),
+                    },
+                    Err(e) => push("license.file", format!("`{file}`: {e}")),
+                }
+            }
+        }
+        if let Some(text) = &license.text {
+            if text.trim().is_empty() {
+                push("license.text", "must not be empty".into());
+            } else if text.len() > MAX_LICENSE_BYTES {
+                push(
+                    "license.text",
+                    format!("text is longer than {MAX_LICENSE_BYTES} bytes"),
+                );
+            } else if !printable_license(text) {
+                push("license.text", "text contains a control character".into());
+            }
+        }
+
         // [scenes] — validated here so bad overrides fail as validation (exit 2)
         // before the builder runs, and report the exact TOML key path.
         for (id_text, scene) in &self.scenes {
             let key = format!("scenes.{id_text}");
             match id_text.parse::<u16>() {
                 Ok(id) if id_text.as_str() == id.to_string() => {
-                    if !matches!(id, 1 | 3 | 4 | 5 | 8) {
+                    if !matches!(id, 1 | 3 | 4 | 5 | 8) && !(id == 2 && !license.is_empty()) {
                         push(
                             &key,
-                            "unknown scene id; built-in ids are 1, 3, 4, 5 and 8".into(),
+                            if id == 2 {
+                                "scene 2 requires [license]".into()
+                            } else {
+                                "unknown scene id; built-in ids are 1, 3, 4, 5 and 8 (2 with [license])".into()
+                            },
                         );
                     }
                 }
                 _ => push(
                     &key,
-                    "scene id must be one of 1, 3, 4, 5, 8 written as a plain decimal number"
+                    "scene id must be one of 1, 3, 4, 5, 8 written as a plain decimal number (2 with [license])"
                         .into(),
                 ),
             }

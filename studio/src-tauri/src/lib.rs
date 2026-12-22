@@ -1721,6 +1721,19 @@ fn scene_defaults() -> Value {
                 el("button", Some("welcome.cancel"), None, Some("cancel"), None),
             ]
         },
+        "2": {
+            "layout": "split",
+            "elements": [
+                el("text", Some("license.step"), None, None, Some("eyebrow")),
+                el("text", Some("license.title"), None, None, None),
+                el("text", Some("license.body"), None, None, None),
+                el("text", None, Some("license"), None, None),
+                el("checkbox", Some("license.accept"), None, None, None),
+                el("button", Some("options.back"), None, Some("back"), None),
+                el("button", Some("options.cancel"), None, Some("cancel"), None),
+                el("button", Some("license.continue"), None, Some("next"), None),
+            ]
+        },
         "3": {
             "layout": "split",
             "elements": [
@@ -1951,6 +1964,33 @@ pub(crate) fn theme_asset_copies(
         pairs.push((source_dir.join(rel_path), dest_dir.join(rel_path)));
     }
     Ok(pairs)
+}
+
+/// Project-relative license file that must be copied into preview staging so
+/// the real stub compiles the in-memory `[license]` edit.
+pub(crate) fn license_asset_copies(
+    data: &ProjectData,
+    staged: &Path,
+) -> Result<Vec<(PathBuf, PathBuf)>, String> {
+    let project = canonical_dir(&data.path)?;
+    let Some(rel) = data
+        .manifest
+        .get("license")
+        .and_then(Value::as_object)
+        .and_then(|m| m.get("file"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(Vec::new());
+    };
+    if !is_safe_relative(rel) {
+        return Err(format!(
+            "license.file: `{rel}` must be a relative path inside the project"
+        ));
+    }
+    let rel_path = Path::new(rel);
+    Ok(vec![(project.join(rel_path), staged.join(rel_path))])
 }
 
 /// Copy a picked image into the project's theme assets directory after

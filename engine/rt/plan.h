@@ -71,6 +71,7 @@ enum : uint32_t {
   kBindPercent = 3,
   kBindFailure = 4,
   kBindInstallDir = 5,
+  kBindLicense = 6,
 };
 
 enum : uint16_t {
@@ -122,6 +123,7 @@ struct Meta {
   std::string url;              // optional meta tag 11
   std::string help_url;         // optional meta tag 12
   uint32_t min_windows_build = 0;  // optional meta tag 13
+  std::string license_text;        // optional meta tag 14
 };
 
 struct Op {
@@ -301,6 +303,12 @@ constexpr const char* kWelcomeStep = "welcome.step";
 constexpr const char* kOptionsStep = "options.step";
 constexpr const char* kWelcomeDetails = "welcome.details";
 constexpr const char* kOptionsBeforeInstall = "options.before_install";
+constexpr const char* kLicenseStep = "license.step";
+constexpr const char* kLicenseTitle = "license.title";
+constexpr const char* kLicenseBody = "license.body";
+constexpr const char* kLicenseAccept = "license.accept";
+constexpr const char* kLicenseContinue = "license.continue";
+constexpr const char* kLicenseRequired = "license.required";
 }  // namespace keys
 
 enum : uint16_t {

@@ -11,6 +11,8 @@ use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
+use serde_json::Value;
+
 use crate::ProjectData;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -304,6 +306,13 @@ fn capture_frames(
         fs::copy(&src, &dst)
             .map_err(|e| format!("copying branding asset {}: {e}", src.display()))?;
     }
+    for (src, dst) in crate::license_asset_copies(data, &staged)? {
+        if let Some(parent) = dst.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        fs::copy(&src, &dst)
+            .map_err(|e| format!("copying license file {}: {e}", src.display()))?;
+    }
 
     let manifest = staged.join("xwi.toml");
     let loaded = xwi_format::compile::load_project(&manifest).map_err(|e| e.to_string())?;
@@ -387,7 +396,16 @@ fn compose_contact_sheet(frames: &[Frame]) -> Result<Vec<u8>, String> {
 }
 
 pub fn capture_contact_sheet(data: &ProjectData, dpi: Option<u32>) -> Result<Vec<u8>, String> {
-    let captured = capture_frames(data, &CONTACT_SCREENS, dpi)?;
+    let mut screens = CONTACT_SCREENS.to_vec();
+    if data
+        .manifest
+        .get("license")
+        .and_then(Value::as_object)
+        .is_some_and(|m| !m.is_empty())
+    {
+        screens.insert(1, 2);
+    }
+    let captured = capture_frames(data, &screens, dpi)?;
     let _ = captured.theme_width;
     compose_contact_sheet(&captured.frames)
 }

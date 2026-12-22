@@ -141,6 +141,12 @@ struct App {
   ComPtr<IDWriteTextFormat> glyphFmt;
   ComPtr<IDWriteTextFormat> iconFmt;
   ComPtr<IDWriteTextFormat> logoFmt;
+  ComPtr<IDWriteTextFormat> licenseFmt;
+  float licenseScroll = 0.0f;
+  float licenseMaxScroll = 0.0f;
+  D2D1_RECT_F licenseBox{};
+  bool licenseDragging = false;
+  float licenseDragY = 0.0f;
 
   Palette pal;
   Theme theme;
@@ -342,10 +348,38 @@ std::wstring substitute(std::wstring text) {
   return text;
 }
 
+// Optional scene keys fall back to English so plans written before a feature
+// gained a new string still show readable labels.
+std::wstring optional_key_fallback(uint32_t id) {
+  static const std::pair<const char*, const wchar_t*> fallbacks[] = {
+      {keys::kLicenseStep, L"Before you install"},
+      {keys::kLicenseTitle, L"License agreement"},
+      {keys::kLicenseBody, L"Please review the terms below before continuing."},
+      {keys::kLicenseAccept, L"I have read and accept the license terms"},
+      {keys::kLicenseContinue, L"Accept & continue"},
+      {keys::kLicenseRequired, L"Please accept the license terms to continue."},
+  };
+  for (const auto& [key, text] : fallbacks) {
+    if (id == string_id(key)) return text;
+  }
+  return std::wstring();
+}
+
+std::wstring optional_label(const char* key, const wchar_t* fallback) {
+  std::wstring text = lookup_key(key);
+  return text.empty() ? std::wstring(fallback) : text;
+}
+
 std::wstring element_text(const Element& e) {
   if (!e.has_text) return std::wstring();
   const std::string* s = lookup_id(e.text_id);
-  return s ? substitute(utf8_to_wide(*s)) : std::wstring();
+  std::wstring text = s ? utf8_to_wide(*s) : optional_key_fallback(e.text_id);
+  return substitute(text);
+}
+
+bool license_accepted() {
+  auto it = g.checks.find(string_id(keys::kLicenseAccept));
+  return it != g.checks.end() && it->second;
 }
 
 std::wstring stage_text(int stage) {
@@ -575,6 +609,10 @@ HRESULT create_formats() {
     return hr;
   if (FAILED(hr = make_format(family, DWRITE_FONT_WEIGHT_BOLD, g.theme.type_logo * display,
                               DWRITE_TEXT_ALIGNMENT_CENTER, g.logoFmt.GetAddressOf())))
+    return hr;
+  if (FAILED(hr = make_format(family, bodyWeight,
+                              std::max(10.0f, g.theme.type_caption * body * 0.92f),
+                              DWRITE_TEXT_ALIGNMENT_LEADING, g.licenseFmt.GetAddressOf())))
     return hr;
   return S_OK;
 }
@@ -1682,6 +1720,57 @@ void render_scene() {
           y += h + 20.0f;
           break;
         }
+        if (e.bind == kBindLicense) {
+          // Scrollable, clipped legal text with a proportional thumb. The
+          // document travels in meta tag 14 so no loose file is ever dropped.
+          const float box_h = std::max(80.0f, g.height - kFooterHeight - y - 68.0f);
+          const D2D1_RECT_F box = D2D1::RectF(l.left, y, l.left + l.width, y + box_h);
+          g.licenseBox = box;
+          const float radius = g.theme.radius_control > 0.0f ? g.theme.radius_control : 10.0f;
+          const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(box, radius, radius);
+          g.rt->FillRoundedRectangle(rr, g.surfaceBrush.Get());
+          g.rt->DrawRoundedRectangle(rr, g.borderBrush.Get(), g.theme.card_border);
+
+          const std::wstring wide = utf8_to_wide(g.plan.meta.license_text);
+          const float text_w = std::max(40.0f, box.right - box.left - 30.0f);
+          ComPtr<IDWriteTextLayout> layout;
+          HRESULT hr = g.dw->CreateTextLayout(
+              wide.c_str(), static_cast<UINT32>(wide.size()), g.licenseFmt.Get(), text_w,
+              100000.0f, layout.GetAddressOf());
+          float total_h = 0.0f;
+          if (SUCCEEDED(hr) && layout) {
+            DWRITE_TEXT_METRICS metrics{};
+            if (SUCCEEDED(layout->GetMetrics(&metrics))) total_h = metrics.height + 16.0f;
+          }
+          const float view_h = box.bottom - box.top - 16.0f;
+          g.licenseMaxScroll = std::max(0.0f, total_h - view_h);
+          g.licenseScroll = std::clamp(g.licenseScroll, 0.0f, g.licenseMaxScroll);
+          const D2D1_RECT_F clip = D2D1::RectF(box.left + 4.0f, box.top + 4.0f,
+                                               box.right - 4.0f, box.bottom - 4.0f);
+          g.rt->PushAxisAlignedClip(clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+          if (layout) {
+            g.rt->DrawTextLayout(
+                D2D1::Point2F(box.left + 12.0f, box.top + 8.0f - g.licenseScroll), layout.Get(),
+                g.textBrush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+          }
+          g.rt->PopAxisAlignedClip();
+          if (g.licenseMaxScroll > 0.5f) {
+            const float tx = box.right - 8.0f;
+            const float ty = box.top + 8.0f;
+            const float th = box_h - 16.0f;
+            const D2D1_ROUNDED_RECT track =
+                D2D1::RoundedRect(D2D1::RectF(tx, ty, tx + 3.0f, ty + th), 1.5f, 1.5f);
+            g.rt->FillRoundedRectangle(track, g.surfaceAltBrush.Get());
+            const float thumb_h = std::max(24.0f, th * view_h / std::max(1.0f, total_h));
+            const float thumb_y = ty + (th - thumb_h) * (g.licenseScroll / g.licenseMaxScroll);
+            const D2D1_ROUNDED_RECT thumb =
+                D2D1::RoundedRect(D2D1::RectF(tx - 1.0f, thumb_y, tx + 4.0f, thumb_y + thumb_h),
+                                  2.5f, 2.5f);
+            g.rt->FillRoundedRectangle(thumb, g.mutedBrush.Get());
+          }
+          y += box_h + 16.0f;
+          break;
+        }
         if (e.bind == kBindInstallDir) {
           const float box_h = 60.0f;
           const D2D1_RECT_F field = D2D1::RectF(l.left, y, l.left + l.width, y + box_h);
@@ -1808,15 +1897,23 @@ void render_scene() {
           x = l.left + std::max(0.0f, (l.width - total) * 0.5f);
           label_right = x + total + 4.0f;
         }
+        // Long localized / narrow-column labels step down to caption type and
+        // grow the row; single-line labels keep the original geometry.
+        const float label_w = std::max(40.0f, label_right - x - 32.0f);
+        const bool fits = text_width(text, g.bodyFmt.Get()) <= label_w;
+        const float row_h = fits ? 36.0f
+                                 : std::max(36.0f,
+                                            text_height(text, g.captionFmt.Get(), label_w) + 12.0f);
         draw_checkbox(x, box_y, it->second);
-        draw_text(text, g.bodyFmt.Get(),
-                  D2D1::RectF(x + 32.0f, box_y, label_right, box_y + 20.0f),
+        draw_text(text, fits ? g.bodyFmt.Get() : g.captionFmt.Get(),
+                  D2D1::RectF(x + 32.0f, box_y, label_right,
+                              box_y + (fits ? 20.0f : row_h - 4.0f)),
                   g.textBrush.Get(), false, true);
-        HitTarget check_hit{D2D1::RectF(x - 4.0f, y - 2.0f, label_right + 4.0f, y + 30.0f),
+        HitTarget check_hit{D2D1::RectF(x - 4.0f, y - 2.0f, label_right + 4.0f, y + row_h - 6.0f),
                             kActionNone, id};
         check_hit.name = text;
         g.hits.push_back(std::move(check_hit));
-        y += 36.0f;
+        y += row_h;
         break;
       }
       case kElemProgress:
@@ -1881,10 +1978,12 @@ void render_scene() {
   }
   float x = g.theme.button_align == 1 ? (g.width + total_width) * 0.5f - 12.0f : right;
   float row_left = g.width;
+  const bool license_gate = !g.uninstall && g.scene == kSceneLicense && !g.plan.meta.license_text.empty();
   if (primary) {
     const std::wstring label = element_text(*primary);
     const float w = 150.0f;
-    const bool enabled = !g.busy || primary->action == kActionCancel;
+    const bool enabled = (!g.busy || primary->action == kActionCancel) &&
+                         !(license_gate && primary->action == kActionNext && !license_accepted());
     x -= w;
     const D2D1_RECT_F rect = D2D1::RectF(x, button_y, x + w, button_y + button_height);
     row_left = std::min(row_left, rect.left);
@@ -1919,10 +2018,6 @@ void render_scene() {
   // Contextual runtime actions that stay out of the binary plan: an explicit
   // Cancel on the progress page, Open folder on Finish and Copy error details
   // on Failure. Labels can be localized with optional locale keys.
-  const auto optional_label = [](const char* key, const wchar_t* fallback) {
-    std::wstring text = lookup_key(key);
-    return text.empty() ? std::wstring(fallback) : text;
-  };
   const bool had_buttons = !buttons.empty();
   const auto extra_button = [&](const std::wstring& label, uint16_t action, float width,
                                 bool enabled) {
@@ -2335,7 +2430,13 @@ void copy_error_details() {
 // ---------------------------------------------------------------------------
 
 void go_scene(uint16_t id) {
-  if (id != g.scene) g.sceneT = g.reduced ? 1.0f : 0.0f;
+  if (id != g.scene) {
+    g.sceneT = g.reduced ? 1.0f : 0.0f;
+    if (id == kSceneLicense) {
+      g.licenseScroll = 0.0f;
+      g.licenseDragging = false;
+    }
+  }
   if (id == kSceneOptions && !g.uninstall) refresh_preflight();
   g.scene = id;
   g.hits.clear();
@@ -2680,6 +2781,13 @@ void on_action(uint16_t action) {
       break;
     case kActionNext:
       // "Continue" never commits to an install; it only advances the story.
+      if (!g.uninstall && g.scene == kSceneLicense && !g.plan.meta.license_text.empty() &&
+          !license_accepted()) {
+        g.statusText = optional_label(keys::kLicenseRequired, L"Please accept the license terms to continue.");
+        g.statusUntil = now_ms() + 3000.0;
+        if (g.hwnd) InvalidateRect(g.hwnd, nullptr, FALSE);
+        break;
+      }
       if (g.uninstall) start_uninstall();
       else go_scene(next_scene());
       break;
@@ -2853,6 +2961,16 @@ void activate_target(const HitTarget& target) {
   }
 }
 
+bool in_license_box(float x, float y) {
+  const D2D1_RECT_F& b = g.licenseBox;
+  return b.right > b.left && x >= b.left && x <= b.right && y >= b.top && y <= b.bottom;
+}
+
+void scroll_license(float delta) {
+  g.licenseScroll = std::clamp(g.licenseScroll + delta, 0.0f, g.licenseMaxScroll);
+  if (g.hwnd) InvalidateRect(g.hwnd, nullptr, FALSE);
+}
+
 
 // ---------------------------------------------------------------------------
 // Accessibility baseline (MSAA / IAccessible)
@@ -3014,6 +3132,10 @@ class XwiAccessible final : public IAccessible {
     if (varChild.lVal != CHILDID_SELF) return S_FALSE;
     std::wstring text = g.failureText.empty() ? g.preflightError : g.failureText;
     if (text.empty()) text = g.statusText;
+    if (text.empty() && g.scene == kSceneLicense && !g.plan.meta.license_text.empty()) {
+      text = utf8_to_wide(g.plan.meta.license_text);
+      if (text.size() > 600) text.resize(600);
+    }
     if (text.empty()) return S_FALSE;
     *pszDescription = SysAllocStringLen(text.c_str(), static_cast<UINT>(text.size()));
     return *pszDescription ? S_OK : E_OUTOFMEMORY;
@@ -3425,10 +3547,28 @@ LRESULT CALLBACK wnd_proc(HWND window, UINT message, WPARAM wparam, LPARAM lpara
       return 0;
     }
 
+    case WM_MOUSEWHEEL: {
+      if (g.scene == kSceneLicense && g.licenseMaxScroll > 0.5f) {
+        POINT pt{static_cast<short>(GET_X_LPARAM(lparam)), static_cast<short>(GET_Y_LPARAM(lparam))};
+        ScreenToClient(window, &pt);
+        const float scale = static_cast<float>(g.renderDpi) / 96.0f;
+        if (in_license_box(pt.x / scale, pt.y / scale)) {
+          scroll_license(-GET_WHEEL_DELTA_WPARAM(wparam) / static_cast<float>(WHEEL_DELTA) * 48.0f);
+          return 0;
+        }
+      }
+      break;
+    }
+
     case WM_MOUSEMOVE: {
       const float scale = static_cast<float>(g.renderDpi) / 96.0f;
       const float x = GET_X_LPARAM(lparam) / scale;
       const float y = GET_Y_LPARAM(lparam) / scale;
+      if (g.licenseDragging && g.scene == kSceneLicense) {
+        scroll_license(g.licenseDragY - y);
+        g.licenseDragY = y;
+        return 0;
+      }
       const int hit = hit_at(x, y);
       if (hit != g.hover) {
         g.hover = hit;
@@ -3457,6 +3597,11 @@ LRESULT CALLBACK wnd_proc(HWND window, UINT message, WPARAM wparam, LPARAM lpara
       const float x = GET_X_LPARAM(lparam) / scale;
       const float y = GET_Y_LPARAM(lparam) / scale;
       const int hit = hit_at(x, y);
+      if (g.scene == kSceneLicense && hit < 0 && in_license_box(x, y)) {
+        g.licenseDragging = true;
+        g.licenseDragY = y;
+        return 0;
+      }
       g.pressIndex = hit;
       g.pressT = hit >= 0 ? 1.0f : 0.0f;
       if (hit >= 0) g.focusIndex = hit;
@@ -3465,6 +3610,10 @@ LRESULT CALLBACK wnd_proc(HWND window, UINT message, WPARAM wparam, LPARAM lpara
     }
 
     case WM_LBUTTONUP: {
+      if (g.licenseDragging) {
+        g.licenseDragging = false;
+        return 0;
+      }
       const float scale = static_cast<float>(g.renderDpi) / 96.0f;
       const float x = GET_X_LPARAM(lparam) / scale;
       const float y = GET_Y_LPARAM(lparam) / scale;
@@ -3502,6 +3651,24 @@ LRESULT CALLBACK wnd_proc(HWND window, UINT message, WPARAM wparam, LPARAM lpara
         if (target.action != 1002) {
           activate_target(target);
           InvalidateRect(window, nullptr, FALSE);
+          return 0;
+        }
+      }
+      if (g.scene == kSceneLicense && g.licenseMaxScroll > 0.5f) {
+        if (wparam == VK_PRIOR) {
+          scroll_license(-96.0f);
+          return 0;
+        }
+        if (wparam == VK_NEXT) {
+          scroll_license(96.0f);
+          return 0;
+        }
+        if (wparam == VK_UP) {
+          scroll_license(-32.0f);
+          return 0;
+        }
+        if (wparam == VK_DOWN) {
+          scroll_license(32.0f);
           return 0;
         }
       }

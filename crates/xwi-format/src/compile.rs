@@ -37,6 +37,8 @@ pub struct LoadedProject {
     /// Default locale first, remaining locales sorted by locale id.
     pub locales: Vec<crate::plan::LocaleTable>,
     pub slice_size: u64,
+    /// Resolved UTF-8 license document (empty when `[license]` is not set).
+    pub license_text: String,
 }
 
 impl LoadedProject {
@@ -201,6 +203,7 @@ pub fn load_project(manifest_path: &Path) -> Result<LoadedProject> {
     locales.extend(tables);
 
     let slice_size = parse_slice_size(&manifest.archive.slice_size).expect("validated above");
+    let license_text = resolve_license(&manifest_file, &base_dir, &manifest)?;
 
     Ok(LoadedProject {
         manifest_file,
@@ -209,7 +212,33 @@ pub fn load_project(manifest_path: &Path) -> Result<LoadedProject> {
         theme,
         locales,
         slice_size,
+        license_text,
     })
+}
+
+/// Read the configured license document and normalize it to UTF-8 with `\n`
+/// line endings. Validation already checked path safety, size and text shape.
+fn resolve_license(
+    manifest_file: &str,
+    base_dir: &Path,
+    manifest: &Manifest,
+) -> Result<String> {
+    let raw = if let Some(text) = &manifest.license.text {
+        text.clone()
+    } else if let Some(file) = &manifest.license.file {
+        let bytes = std::fs::read(base_dir.join(file))
+            .map_err(|e| manifest_io(&base_dir.join(file), e))?;
+        String::from_utf8(bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes).to_vec())
+            .map_err(|e| {
+                FormatError::Manifest(format!(
+                    "{manifest_file}: license.file: `{}` is not valid UTF-8: {e}",
+                    file
+                ))
+            })?
+    } else {
+        return Ok(String::new());
+    };
+    Ok(raw.replace("\r\n", "\n").replace('\r', "\n"))
 }
 
 /// A payload file found by [`scan_payload`].
@@ -409,6 +438,7 @@ fn element_from_override(spec: &ElementOverride, where_: &str) -> Result<Element
             "percent" => bind::PERCENT,
             "failure" => bind::FAILURE,
             "install_dir" => bind::INSTALL_DIR,
+            "license" => bind::LICENSE,
             other => {
                 return Err(FormatError::Build(format!(
                     "{where_}: unknown bind `{other}`"
@@ -524,6 +554,28 @@ fn build_scenes(project: &LoadedProject) -> Result<Vec<Scene>> {
         },
     ];
 
+    // Scene 2 only exists when a license document is configured, so projects
+    // without one keep the exact v2 plan layout and never show an empty page.
+    if !project.license_text.is_empty() {
+        defaults.insert(
+            1,
+            Scene {
+                id: scene_id::LICENSE,
+                layout: layout::SPLIT,
+                elements: vec![
+                    styled(keys::LICENSE_STEP, style::EYEBROW),
+                    text(keys::LICENSE_TITLE),
+                    text(keys::LICENSE_BODY),
+                    bound(element_kind::TEXT, bind::LICENSE),
+                    checkbox(keys::LICENSE_ACCEPT),
+                    button(keys::OPTIONS_BACK, action::BACK),
+                    button(keys::OPTIONS_CANCEL, action::CANCEL),
+                    button(keys::LICENSE_CONTINUE, action::NEXT),
+                ],
+            },
+        );
+    }
+
     for (id_text, override_) in &project.manifest.scenes {
         let where_ = format!("xwi.toml: scenes.{id_text}");
         let id: u16 = id_text
@@ -531,7 +583,7 @@ fn build_scenes(project: &LoadedProject) -> Result<Vec<Scene>> {
             .map_err(|_| FormatError::Build(format!("{where_}: scene id must be a number")))?;
         let scene = defaults.iter_mut().find(|s| s.id == id).ok_or_else(|| {
             FormatError::Build(format!(
-                "{where_}: unknown scene id; built-in ids are 1, 3, 4, 5 and 8"
+                "{where_}: unknown scene id; built-in ids are 1, 3, 4, 5 and 8 (2 with [license])"
             ))
         })?;
         if let Some(layout_name) = &override_.layout {
@@ -744,6 +796,7 @@ pub fn compile(
             url: manifest.app.url.clone(),
             help_url: manifest.app.help_url.clone(),
             min_windows_build: manifest.preflight.min_windows_build.unwrap_or(0),
+            license_text: project.license_text.clone(),
         },
         ops,
         scenes: build_scenes(project)?,
@@ -897,7 +950,8 @@ pub(crate) mod tests {
                 "\n[scenes.\"1\"]\nlayout = \"diagonal\"\n",
                 "is not `centered`",
             ),
-            ("\n[scenes.\"2\"]\nlayout = \"split\"\n", "unknown scene id"),
+            ("\n[scenes.\"9\"]\nlayout = \"split\"\n", "unknown scene id"),
+            ("\n[scenes.\"2\"]\nlayout = \"split\"\n", "scene 2 requires [license]"),
         ] {
             let dir = make_project();
             let manifest = dir.path().join("xwi.toml");
@@ -1273,5 +1327,61 @@ prompt = true
         assert!(err.contains("preflight.min_windows_build"), "{err}");
         assert!(err.contains("associations[0].extension"), "{err}");
         assert!(err.contains("run_after.command"), "{err}");
+    }
+
+    #[test]
+    fn license_file_and_inline_text_compile_to_scene_and_meta() {
+        for inline in [false, true] {
+            let dir = make_project();
+            let manifest = dir.path().join("xwi.toml");
+            let mut text = std::fs::read_to_string(&manifest).unwrap();
+            if inline {
+                text.push_str("\n[license]\ntext = \"Terms\\r\\nof use\\n\"\n");
+            } else {
+                write(&dir.path().join("LICENSE.txt"), b"\xEF\xBB\xBFTerms\r\nof use\n");
+                text.push_str("\n[license]\nfile = \"LICENSE.txt\"\n");
+            }
+            std::fs::write(&manifest, text).unwrap();
+            let project = load_project(&manifest).unwrap();
+            assert_eq!(project.license_text, "Terms\nof use\n");
+            let payload = scan_payload(&project.payload_dir()).unwrap();
+            let compiled = compile(&project, &payload, true, Vec::new()).unwrap();
+            assert_eq!(compiled.plan.meta.license_text, "Terms\nof use\n");
+            let scenes: Vec<u16> = compiled.plan.scenes.iter().map(|s| s.id).collect();
+            assert_eq!(scenes, vec![1, 2, 3, 4, 5, 8]);
+            let license = &compiled.plan.scenes[1];
+            assert!(license
+                .elements
+                .iter()
+                .any(|e| e.kind == element_kind::TEXT && e.props.bind == Some(bind::LICENSE)));
+            assert!(license
+                .elements
+                .iter()
+                .any(|e| e.kind == element_kind::CHECKBOX
+                    && e.props.text_id == Some(string_id(keys::LICENSE_ACCEPT))));
+            let decoded = Plan::decode(&compiled.plan.encode()).unwrap().plan;
+            assert_eq!(decoded.meta.license_text, "Terms\nof use\n");
+            assert_eq!(decoded.scenes, compiled.plan.scenes);
+        }
+    }
+
+    #[test]
+    fn license_validation_reports_key_paths() {
+        for (snippet, needle) in [
+            ("\n[license]\nfile = \"LICENSE.txt\"\ntext = \"Terms\"\n", "license"),
+            ("\n[license]\nfile = \"../LICENSE.txt\"\n", "license.file"),
+            ("\n[license]\nfile = \"missing.txt\"\n", "license.file"),
+            ("\n[license]\ntext = \"\"\n", "license.text"),
+            ("\n[license]\ntext = \"Terms\\u0001\"\n", "license.text"),
+            ("\n[scenes.\"2\"]\nlayout = \"split\"\n", "scene 2 requires [license]"),
+        ] {
+            let dir = make_project();
+            let manifest = dir.path().join("xwi.toml");
+            let mut text = std::fs::read_to_string(&manifest).unwrap();
+            text.push_str(snippet);
+            std::fs::write(&manifest, text).unwrap();
+            let err = load_project(&manifest).unwrap_err().to_string();
+            assert!(err.contains(needle), "{snippet}: {err}");
+        }
     }
 }

@@ -92,6 +92,9 @@ fresh sandbox roots under the same temp workspace:
 - runs `--a11y-probe` on the welcome and options scenes and asserts names,
   roles (`43` button, `44` check button), states/values, default actions and
   non-negative bounds without touching the project or sandbox root;
+- runs a license-screen check: a licensed variant of the fixture exposes the
+  license checkbox in the accessibility probe with the primary action gated
+  until acceptance;
 - runs a parity-lite suite: a Windows build floor above the current build fails
   before creating the install dir, a prerequisite with an unexpected exit code
   fails before any install dir is created, and a file association is registered
@@ -141,9 +144,9 @@ in-memory project, stages the payload, launches the real stub with
 `--snapshot <file.bmp>` (renders one frame of the selected scene offscreen,
 creates no window) and decodes the BMP in Rust, cropping the 34-DIP self-drawn
 caption and encoding a PNG - no helper script, PowerShell or window capture.
-The preview card selects the scene (1, 3, 4, 5, 8) and DPI
-(96/120/144/192), renders errors inline with a retry button, and **QA sheet**
-composes all five scenes at the current DPI into one PNG contact sheet that can
+The preview card selects the scene (1, 3, 4, 5, 8, plus 2 when `[license]` is
+set) and DPI (96/120/144/192), renders errors inline with a retry button, and
+**QA sheet** composes those scenes at the current DPI into one PNG contact sheet that can
 be saved. Files changed outside Studio are detected on save: the backend
 returns a conflict and the frontend offers Overwrite files or Reload from disk
 (clearing the in-memory `disk_hash` forces an overwrite). Backend commands:
@@ -234,7 +237,7 @@ The produced installer accepts:
 
 | Flag | Meaning |
 |---|---|
-| `/S` | silent |
+| `/S` | silent (implies acceptance of `[license]` terms) |
 | `/D=<dir>` | install directory (must be last, no quotes) |
 | `/LOG=<path>` | log file |
 | `/NORESTART` | never reboot, return 3010 |

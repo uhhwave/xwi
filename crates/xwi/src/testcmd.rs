@@ -1258,6 +1258,71 @@ fn parity_lite_tests(manifest_path: &Path, stub: &Path, temp: &Path) -> CliResul
     Ok(())
 }
 
+/// v1.3 license screen check: a licensed build adds scene 2 with a checkbox
+/// and gates the primary action until the terms are accepted.
+fn license_tests(manifest_path: &Path, stub: &Path, temp: &Path) -> CliResult<()> {
+    let fixture_dir = manifest_path
+        .parent()
+        .ok_or_else(|| assert_fail("license: manifest has no parent directory"))?;
+    let base_toml = std::fs::read_to_string(manifest_path)
+        .map_err(|e| assert_fail(format!("license: reading manifest: {e}")))?;
+    let dir = temp.join("license-proj");
+    copy_dir_recursive(fixture_dir, &dir)
+        .map_err(|e| assert_fail(format!("license: copying fixture: {e}")))?;
+    std::fs::write(
+        dir.join("LICENSE.txt"),
+        "ACME LICENSE\n\n1. Terms of use.\n2. No warranty.\n",
+    )
+    .map_err(|e| assert_fail(format!("license: writing LICENSE.txt: {e}")))?;
+    std::fs::write(
+        dir.join("xwi.toml"),
+        format!("{base_toml}\n[license]\nfile = \"LICENSE.txt\"\n"),
+    )
+    .map_err(|e| assert_fail(format!("license: writing manifest: {e}")))?;
+
+    let out = dir.join("out");
+    let args = BuildArgs {
+        stub: Some(stub.to_path_buf()),
+        sign: None,
+        no_sign: true,
+        single: true,
+        sliced: false,
+        slice_size: None,
+        out: Some(out.clone()),
+        zstd_level: Some(3),
+    };
+    crate::build::run(&dir.join("xwi.toml"), &args)?;
+    let setup = std::fs::read_dir(&out)
+        .map_err(|e| assert_fail(format!("license: reading build output: {e}")))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .find(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with(".exe") && n.contains("-Setup-"))
+        })
+        .ok_or_else(|| assert_fail("license: build produced no setup exe"))?;
+    let probe = temp.join("license-a11y.txt");
+    let result = Command::new(&setup)
+        .args(["--screen", "2", "--a11y-probe"])
+        .arg(&probe)
+        .output()
+        .map_err(|e| assert_fail(format!("license: a11y probe: {e}")))?;
+    if !result.status.success() {
+        return Err(assert_fail("license: a11y probe exited with failure"));
+    }
+    let text = std::fs::read_to_string(&probe)
+        .map_err(|e| assert_fail(format!("license: reading probe: {e}")))?;
+    if !text.contains("I have read and accept the license terms|role=44")
+        || !text.contains("value=Not checked")
+        || text.contains("Accept & continue")
+    {
+        return Err(assert_fail(format!(
+            "license: scene 2 accessibility state unexpected:\n{text}"
+        )));
+    }
+    Ok(())
+}
+
 fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dst)?;
     for entry in std::fs::read_dir(src)? {
@@ -1367,6 +1432,16 @@ pub fn run(manifest_path: &Path, _sandbox: bool, keep: bool, matrix: bool) -> Cl
     if code == 0 {
         match parity_lite_tests(manifest_path, &stub, &temp) {
             Ok(()) => println!("PASS  xwi test parity-lite"),
+            Err(e) => {
+                eprintln!("xwi: error: {}", e.message);
+                code = e.code;
+            }
+        }
+    }
+
+    if code == 0 {
+        match license_tests(manifest_path, &stub, &temp) {
+            Ok(()) => println!("PASS  xwi test license"),
             Err(e) => {
                 eprintln!("xwi: error: {}", e.message);
                 code = e.code;

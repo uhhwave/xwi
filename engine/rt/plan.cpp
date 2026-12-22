@@ -549,6 +549,24 @@ bool parse_meta(const uint8_t* p, size_t n, Meta& meta, std::wstring& err) {
       return false;
     }
   }
+  {
+    const Tlv* f = nullptr;
+    int count = 0;
+    for (const Tlv& field : fields) {
+      if (field.tag == 14 && field.version == 1) {
+        f = &field;
+        ++count;
+      }
+    }
+    if (count > 1) {
+      err = L"meta: duplicate field 14";
+      return false;
+    }
+    if (count == 1 && !value_str(*f, meta.license_text)) {
+      err = L"meta: license_text is not a valid string";
+      return false;
+    }
+  }
   if (meta.app_id.empty()) {
     err = L"meta: app_id must not be empty";
     return false;
@@ -805,7 +823,7 @@ bool parse_scenes(const uint8_t* p, size_t n, std::vector<Scene>& scenes, std::w
         }
       }
       // Unknown bind/action values are treated as none (spec).
-      if (element.bind > kBindInstallDir) element.bind = kBindNone;
+      if (element.bind > kBindLicense) element.bind = kBindNone;
       if (element.action > kActionBrowse) element.action = kActionNone;
       scene.elements.push_back(element);
       ++element_index;
@@ -1052,11 +1070,25 @@ bool Plan::parse(const uint8_t* data, size_t len, std::wstring& error) {
   if (!parse_locales(payload[4], payload_len[4], locales, error)) return false;
   if (!parse_slices(payload[5], payload_len[5], slices, error)) return false;
 
-  // Every text_id must resolve in the default locale.
+  // Every text_id must resolve in the default locale, except optional scene
+  // keys whose English fallback lives in the runtime.
+  const uint32_t optional_ids[] = {
+      string_id(keys::kLicenseStep),    string_id(keys::kLicenseTitle),
+      string_id(keys::kLicenseBody),    string_id(keys::kLicenseAccept),
+      string_id(keys::kLicenseContinue),
+  };
   for (const Scene& scene : scenes) {
     for (const Element& element : scene.elements) {
       if (!element.has_text) continue;
-      if (!lookup_string(element.text_id)) {
+      if (lookup_string(element.text_id)) continue;
+      bool optional = false;
+      for (uint32_t id : optional_ids) {
+        if (id == element.text_id) {
+          optional = true;
+          break;
+        }
+      }
+      if (!optional) {
         error = format(L"plan: scene %u references text_id %u missing from the default locale",
                        static_cast<unsigned>(scene.id), element.text_id);
         return false;

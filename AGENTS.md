@@ -24,8 +24,10 @@ previews. Roadmap, in order:
   command (`PREREQ` op 9), run-after-install command (`RUN_ON_FINISH` op 10)
   and file associations (`ASSOC` op 7), all surfaced as plain Studio cards on
   Basics.
-- **v1.3 Update feed (current):** `app.update_manifest` (already in plan meta
-  tag 10) + a simple in-app check-and-link on Finish.
+- **v1.3 Installer completeness (current):** optional license/EULA screen
+  (`[license]` → plan meta tag 14 + scene 2), runtime option toggles, env vars,
+  reboot prompt, progress detail, language picker, repair, and the
+  `app.update_manifest` check-and-link on Finish.
 
 **Explicit non-goals** (do not start unless asked): MSI/MSIX authoring,
 services, COM/ActiveX, SQL/IIS/ODBC, merge modules, a WebView2/Tauri installer
@@ -226,9 +228,9 @@ engine\build-win\Release\xwi_rt.exe --selftest specs\golden
   `ui: first frame presented <n> ms after entry` (measured from `wWinMain`
   entry via `ui_mark_entry()` to the first successful `EndDraw`). Do not add
   work before `ui_mark_entry()`.
-- Built-in scene IDs: `1` welcome, `3` options, `4` progress, `5` finish,
-  `8` failure. Scene `2` (license) is intentionally not in the plan; `7` is
-  the runtime-built uninstall scene. `--screen <id>` previews a scene.
+- Built-in scene IDs: `1` welcome, `2` license (only when `[license]` is set),
+  `3` options, `4` progress, `5` finish, `8` failure. `7` is the runtime-built
+  uninstall scene. `--screen <id>` previews a scene.
 - `xwi verify` checks the PE, resources, plan, archive index, every block
   hash/size, and every slice file next to the exe (in sliced mode). It does
   **not** check Authenticode signatures — use
@@ -350,12 +352,12 @@ Last verified **2026-12-22** (local Windows 11 x64, 125% DPI, heavily loaded
 desktop):
 
 - `cargo test --workspace` green; `xwi test --manifest
-  specs\golden\sample\xwi.toml` PASS for `per-user`, `reliability` and
-  `parity-lite` with no leftover sandbox key; `xwi_rt.exe --selftest
-  specs\golden` PASS (`expected.plan`, 9 ops, 5 scenes); fresh sample `xwi
-  build --no-sign` + `xwi verify` PASS (stub 715,264, blocks at 721920);
-  `stubs/stub-x64.exe` = **715,264 bytes** (inbox DLLs only, no VC runtime
-  imports; rebuilt for v1.2 C++ changes). Studio backend tests green (14
+  specs\golden\sample\xwi.toml` PASS for `per-user`, `reliability`,
+  `parity-lite` and `license` with no leftover sandbox key; `xwi_rt.exe
+  --selftest specs\golden` PASS (`expected.plan`, 9 ops, 5 scenes); fresh
+  sample `xwi build --no-sign` + `xwi verify` PASS (stub 720,896, blocks at
+  728064); `stubs/stub-x64.exe` = **720,896 bytes** (inbox DLLs only, no VC
+  runtime imports; rebuilt for v1.3 license scene). Studio backend tests green (14
   tests, including gallery resolution, recipes, logo data URL and save
   conflict); frontend JS syntax-checked. Visual regression PASS for all 24
   committed baselines in `specs/visual/baselines/` (`scripts/
@@ -383,6 +385,20 @@ desktop):
   new preset rendered through the real runtime, live animation frame-by-frame,
   and dark-OS variant switching for the 10 new presets. `v11` scratch project
   was deleted after the run; no Studio process or sandbox key left behind.
+- **v1.3 License screen (2026-12-22):** `[license]` (`file` or inline `text`,
+  mutually exclusive, UTF-8 ≤ 64 KiB, BOM/CRLF normalized) compiles to optional
+  plan meta tag 14 plus scene 2 (bind `license`, optional `license.*` locale
+  keys with English fallbacks so old locale files and goldens stay valid).
+  The runtime renders clipped scrollable text with a proportional thumb (wheel,
+  drag, Page Up/Down, arrows), an unchecked acceptance checkbox gating the
+  primary "Accept & continue" button, `/S` implies acceptance, and the document
+  is exposed in the MSAA description. Studio adds a License card on Basics (file
+  picker or Expert inline text), scene 2 in Screens/Appearance previews and QA
+  sheet, and stages the license file for live previews. `xwi test license`
+  checks the accessibility gate; snapshots inspected at 900x560 and 640x480
+  (fixed checkbox label wrapping at minimum size); CDP E2E passed 12/12 in
+  Friendly and Expert with real-stub scene 2 PNG preview, and caught/fixed a
+  duplicate Welcome pill in the scene/appearance pickers.
 - **v1.2 Parity-lite (2026-12-22):** `[preflight].min_windows_build` (meta tag
   13, `RtlGetVersion`), `[[prerequisites]]` (op 9, preflight before any machine
   change), `[[associations]]` (op 7, HKCU\Software\Classes per-user / HKCR
@@ -448,10 +464,13 @@ desktop):
   recovery, upgrade backup/rollback restoring v1, locked launch/payload files,
   and the accessibility probe; URL/ARP values were also verified end-to-end
   from a temp project.
-- Sample with the current stub builds at ~1.01 MB single-exe (1,014,830 bytes
-  unsigned); `xwi test` fixture build was 1,063,086 bytes. Not a gate, just a
+- Sample with the current stub builds at ~1.02 MB single-exe (1,022,363 bytes
+  unsigned); `xwi test` fixture build was 1,071,045 bytes. Not a gate, just a
   sanity check. Stub gate: `< 2.5 MB`.
 - **Unverified / open:**
+  - v1.3 license gaps: live checkbox click, mouse-wheel/drag scrolling and the
+    `/S` acceptance path were not exercised captively (compile, snapshot,
+    accessibility gate and Studio previews are verified).
   - v1.2 UI/runtime gaps: the `[run_after]` native confirmation dialog, actual
     extra-command launch on Finish, reboot-recommendation status hint, and
     Explorer double-click behavior of a registered file association were not

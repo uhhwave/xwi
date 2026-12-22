@@ -5,6 +5,9 @@ import {
   markEdited, runPreview, requestRerender, runValidation, toast, openModal, closeModal, updatePreviewDom, invoke,
   isFriendly, presetList, presetMeta, presetStyleVars, presetThumbHtml,
 } from './lib.js';
+const NAMES = { ...SCENE_NAMES, 2: 'License' };
+const previewIds = () => (state.data?.manifest?.license ? ['1', '2', ...SCENE_IDS.slice(1)] : SCENE_IDS);
+
 export const PREVIEW_DPIS = [96, 120, 144, 192];
 export const MOTION_CURVES = ['ease-out', 'spring', 'ease-in', 'ease-in-out', 'linear'];
 
@@ -625,7 +628,7 @@ export function renderAppearance() {
           </div>
           <div class="preview-scene-row">
             <div class="seg" role="group" aria-label="Preview scene">
-              ${SCENE_IDS.map((id) => `<button type="button" class="${state.previewScene === id ? 'active' : ''}" data-preview-scene="${id}" aria-pressed="${state.previewScene === id}">${esc(SCENE_NAMES[id])}</button>`).join('')}
+              ${previewIds().map((id) => `<button type="button" class="${state.previewScene === id ? 'active' : ''}" data-preview-scene="${id}" aria-pressed="${state.previewScene === id}">${esc(NAMES[id])}</button>`).join('')}
             </div>
             <span class="spacer"></span>
             <span class="preview-dpi-label" title="Simulated display scaling for the preview">DPI</span>
@@ -652,7 +655,7 @@ function showSheetModal(statusHtml, image = '', error = '') {
   const root = document.querySelector('#modal-root');
   if (!root) return;
   const dpi = Number(state.previewDpi) || 96;
-  const scenes = SCENE_IDS.map((id) => SCENE_NAMES[id]).join(' / ');
+  const scenes = previewIds().map((id) => NAMES[id]).join(' / ');
   root.innerHTML = `<div class="modal-backdrop" data-modal-backdrop>
     <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="sheetTitle">
       <h2 id="sheetTitle">QA contact sheet</h2>
