@@ -563,6 +563,24 @@ fn build_scenes(project: &LoadedProject) -> Result<Vec<Scene>> {
 /// `include_uninstaller` adds the synthetic `unins000.exe` entry (real
 /// builds always set it; `xwi dev` previews without it). `slices` is empty for
 /// single mode.
+/// Split a command line into program and arguments, unless explicit args were
+/// supplied. Quoted executable paths are respected.
+fn split_command(command_line: &str, explicit_args: &str) -> (String, String) {
+    if !explicit_args.is_empty() {
+        return (command_line.trim().to_string(), explicit_args.to_string());
+    }
+    let text = command_line.trim_start();
+    if let Some(rest) = text.strip_prefix('"') {
+        if let Some(end) = rest.find('"') {
+            return (rest[..end].to_string(), rest[end + 1..].trim().to_string());
+        }
+    }
+    match text.find(char::is_whitespace) {
+        Some(pos) => (text[..pos].to_string(), text[pos..].trim().to_string()),
+        None => (text.to_string(), String::new()),
+    }
+}
+
 pub fn compile(
     project: &LoadedProject,
     payload: &PayloadScan,
@@ -617,8 +635,20 @@ pub fn compile(
             .map_err(|_| FormatError::Build("payload has too many files".into()))?;
     }
 
-    // Ops: dirs, files, shortcuts.
+    // Ops: prereqs first, then dirs, files, shortcuts, associations and the
+    // run-after-finish command. Prereqs run before any machine change.
     let mut ops: Vec<Op> = Vec::new();
+    for prereq in &manifest.prerequisites {
+        ops.push(Op::new(OpKind::Prereq {
+            command_line: prereq.command.clone(),
+            success_codes: if prereq.success_codes.is_empty() {
+                vec![0]
+            } else {
+                prereq.success_codes.clone()
+            },
+            reboot_code: prereq.reboot_code.unwrap_or(0),
+        }));
+    }
     for dir in &payload.dirs {
         ops.push(Op::new(OpKind::CreateDir {
             path: dir.clone(),
@@ -652,6 +682,30 @@ pub fn compile(
             aumid: shortcut.app_user_model_id.clone(),
             icon: shortcut.icon.clone(),
         }));
+    }
+
+    for assoc in &manifest.associations {
+        ops.push(Op::new(OpKind::Assoc {
+            extension: assoc.extension.clone(),
+            prog_id: assoc.prog_id.clone(),
+            verbs: assoc
+                .verbs
+                .iter()
+                .map(|(verb, command)| (verb.clone(), command.clone()))
+                .collect(),
+        }));
+    }
+    if !manifest.run_after.command.is_empty() {
+        let (command, args) = split_command(&manifest.run_after.command, &manifest.run_after.args);
+        let flags = if manifest.run_after.prompt {
+            op_flags::PROMPT
+        } else {
+            0
+        };
+        ops.push(Op::with_flags(
+            flags,
+            OpKind::RunOnFinish { command, args },
+        ));
     }
 
     let scope = match manifest.install.scope {
@@ -689,6 +743,7 @@ pub fn compile(
             update_manifest: manifest.app.update_manifest.clone(),
             url: manifest.app.url.clone(),
             help_url: manifest.app.help_url.clone(),
+            min_windows_build: manifest.preflight.min_windows_build.unwrap_or(0),
         },
         ops,
         scenes: build_scenes(project)?,
@@ -1123,5 +1178,100 @@ pub(crate) mod tests {
         assert_eq!(compiled.plan.slices, slices);
         let bytes = compiled.plan.encode();
         assert_eq!(Plan::decode(&bytes).unwrap().plan.slices, slices);
+    }
+
+    #[test]
+    fn parity_lite_fields_compile_to_ops_and_meta() {
+        let dir = make_project();
+        let manifest = dir.path().join("xwi.toml");
+        let mut text = std::fs::read_to_string(&manifest).unwrap();
+        text.push_str(
+            r#"
+[preflight]
+min_windows_build = 19045
+
+[[prerequisites]]
+command = "cmd /c exit 0"
+success_codes = [0, 1]
+reboot_code = 3010
+
+[[associations]]
+extension = "npad"
+prog_id = "Acme.Npad"
+
+[associations.verbs]
+open = "\"${INSTALLDIR}\\AcmeStudio.exe\" \"%1\""
+
+[run_after]
+command = "\"${INSTALLDIR}\\tools\\setup.bat\" --first-run"
+prompt = true
+"#,
+        );
+        std::fs::write(&manifest, text).unwrap();
+        let project = load_project(&manifest).unwrap();
+        let payload = scan_payload(&project.payload_dir()).unwrap();
+        let compiled = compile(&project, &payload, true, Vec::new()).unwrap();
+        let plan = &compiled.plan;
+
+        assert_eq!(plan.meta.min_windows_build, 19045);
+        assert_eq!(
+            plan.ops[0].kind,
+            OpKind::Prereq {
+                command_line: "cmd /c exit 0".into(),
+                success_codes: vec![0, 1],
+                reboot_code: 3010,
+            }
+        );
+        assert_eq!(
+            plan.ops
+                .iter()
+                .find_map(|op| match &op.kind {
+                    OpKind::Assoc { .. } => Some(op.kind.clone()),
+                    _ => None,
+                })
+                .unwrap(),
+            OpKind::Assoc {
+                extension: "npad".into(),
+                prog_id: "Acme.Npad".into(),
+                verbs: vec![("open".into(), "\"${INSTALLDIR}\\AcmeStudio.exe\" \"%1\"".into())],
+            }
+        );
+        let last = plan.ops.last().unwrap();
+        assert_eq!(last.flags, op_flags::PROMPT);
+        assert_eq!(
+            last.kind,
+            OpKind::RunOnFinish {
+                command: "${INSTALLDIR}\\tools\\setup.bat".into(),
+                args: "--first-run".into(),
+            }
+        );
+        let decoded = Plan::decode(&plan.encode()).unwrap().plan;
+        assert_eq!(decoded.meta.min_windows_build, 19045);
+        assert_eq!(decoded.ops, plan.ops);
+    }
+
+    #[test]
+    fn parity_lite_validation_reports_key_paths() {
+        let dir = make_project();
+        let manifest = dir.path().join("xwi.toml");
+        let mut text = std::fs::read_to_string(&manifest).unwrap();
+        text.push_str(
+            r#"
+[preflight]
+min_windows_build = 42
+
+[[associations]]
+extension = ".npad"
+prog_id = "Acme.Npad"
+
+[run_after]
+prompt = true
+"#,
+        );
+        std::fs::write(&manifest, text).unwrap();
+        let err = load_project(&manifest).unwrap_err().to_string();
+        assert!(err.contains("preflight.min_windows_build"), "{err}");
+        assert!(err.contains("associations[0].extension"), "{err}");
+        assert!(err.contains("run_after.command"), "{err}");
     }
 }

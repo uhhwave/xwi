@@ -44,6 +44,7 @@ struct InstallResult {
   std::wstring launchPath;
   std::vector<std::pair<std::wstring, std::wstring>> runOnFinish;  // command, args
   bool runOnFinishPrompt = false;
+  bool rebootRecommended = false;
 };
 
 struct UninstallOptions {

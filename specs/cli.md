@@ -91,7 +91,11 @@ fresh sandbox roots under the same temp workspace:
   v1 intact and no temp/backup files;
 - runs `--a11y-probe` on the welcome and options scenes and asserts names,
   roles (`43` button, `44` check button), states/values, default actions and
-  non-negative bounds without touching the project or sandbox root.
+  non-negative bounds without touching the project or sandbox root;
+- runs a parity-lite suite: a Windows build floor above the current build fails
+  before creating the install dir, a prerequisite with an unexpected exit code
+  fails before any install dir is created, and a file association is registered
+  in the sandbox registry during install and fully removed on uninstall.
 
 ### `xwi sign <file> [--profile <name>]`
 
@@ -236,7 +240,7 @@ The produced installer accepts:
 | `/NORESTART` | never reboot, return 3010 |
 | `/ALLUSERS` | force per-machine (elevates) |
 | `/CURRENTUSER` | force per-user |
-| `/NOLAUNCH` | do not launch after install |
+| `/NOLAUNCH` | do not launch the app or `[run_after]` command after install |
 | `--plan <path> --root <dir>` | dev/preview mode (internal) |
 | `--uninstall` | run uninstall mode (internal) |
 | `--screen <id>` | start at a specific scene id (preview, internal) |

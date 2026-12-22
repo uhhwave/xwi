@@ -40,7 +40,132 @@ function coerce(el) {
     if (/^-?\d+$/.test(t)) return { value: Number(t), remove: false };
     return { value: raw, remove: false };
   }
+  if (kind === 'int-list') {
+    const parts = raw.split(',').map((s) => s.trim()).filter(Boolean);
+    if (parts.length === 0) return { value: [], remove: true };
+    if (parts.every((p) => /^\d+$/.test(p))) return { value: parts.map(Number), remove: false };
+    return { value: raw, remove: false };
+  }
+  if (kind === 'verb-map') {
+    const out = {};
+    for (const line of raw.split(/\r?\n/)) {
+      const t = line.trim();
+      if (!t) continue;
+      const eq = t.indexOf('=');
+      if (eq <= 0) return { value: raw, remove: false };
+      out[t.slice(0, eq).trim()] = t.slice(eq + 1).trim();
+    }
+    return Object.keys(out).length ? { value: out, remove: false } : { value: {}, remove: true };
+  }
   return { value: raw, remove: false };
+}
+
+const TOK = '${INSTALLDIR}';
+
+const WINDOWS_BUILDS = [
+  ['', 'Any supported Windows'],
+  ['19041', 'Windows 10 2004 or newer (build 19041)'],
+  ['19045', 'Windows 10 22H2 or newer (build 19045)'],
+  ['22000', 'Windows 11 21H2 or newer (build 22000)'],
+  ['22621', 'Windows 11 22H2 or newer (build 22621)'],
+  ['22631', 'Windows 11 23H2 or newer (build 22631)'],
+  ['26100', 'Windows 11 24H2 or newer (build 26100)'],
+];
+
+function listText(v) {
+  return Array.isArray(v) ? v.join(', ') : (v ?? '');
+}
+
+function verbsText(v) {
+  return v && typeof v === 'object'
+    ? Object.entries(v).map(([verb, command]) => `${verb} = ${command}`).join('\n')
+    : '';
+}
+
+function parityCards(friendly, m) {
+  const preflight = m.preflight || {};
+  const prereqs = Array.isArray(m.prerequisites) ? m.prerequisites : [];
+  const assocs = Array.isArray(m.associations) ? m.associations : [];
+  const runAfter = m.run_after || {};
+  const floor = preflight.min_windows_build == null ? '' : String(preflight.min_windows_build);
+  const buildOptions = [...new Set([...WINDOWS_BUILDS.map(([v]) => v), floor])]
+    .filter((v) => WINDOWS_BUILDS.some(([known]) => known === v) || v === floor)
+    .map((v) => {
+      const entry = WINDOWS_BUILDS.find(([known]) => known === v);
+      const label = entry
+        ? (friendly ? entry[1] : entry[0] ? `${entry[1].replace(/ or newer \(build \d+\)/, '')} (${v})` : 'any (no floor)')
+        : `Windows build ${v}`;
+      return `<option value="${esc(v)}" ${floor === v ? 'selected' : ''}>${esc(label)}</option>`;
+    }).join('');
+
+  return `
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <h2>${friendly ? 'Before installing' : 'Preflight &amp; prerequisites'}</h2>
+          <div class="hint">${friendly ? 'Check the Windows version and run any setup step your app needs before files are copied.' : 'Minimum Windows build (meta tag 13) and PREREQ ops executed before any file or registry change.'}</div>
+        </div>
+      </div>
+      <div class="field">
+        <label for="mp-preflight-build">${friendly ? 'Minimum Windows version' : 'Minimum Windows build'}</label>
+        <div class="control">
+          <select id="mp-preflight-build" data-mpath="preflight.min_windows_build" data-mkind="int">
+            ${buildOptions}
+          </select>
+        </div>
+        <div class="hint-line">${friendly ? 'Setup stops with a clear message on older PCs, before anything is installed.' : 'Checks RtlGetVersion().dwBuildNumber before install; empty means no check.'}</div>
+      </div>
+      <div class="divider"></div>
+      <div class="stack">
+        <div class="row"><strong>${friendly ? 'Setup steps before install' : 'Prerequisites'}</strong><span class="spacer"></span><button type="button" class="btn tiny" data-prereq-add ${prereqs.length >= 16 ? 'disabled' : ''}>${friendly ? 'Add step' : 'Add prerequisite'}</button></div>
+        ${prereqs.length === 0 ? `<div class="empty-state">${friendly ? '<strong>No setup steps needed</strong>Your app installs straight away.' : 'No PREREQ ops.'}</div>` : prereqs.map((pr, i) => `
+          <div class="shortcut-card">
+            <div class="shortcut-head"><strong>Step ${i + 1}</strong><span class="spacer"></span><button type="button" class="btn tiny danger" data-prereq-del="${i}" aria-label="Remove prerequisite ${i + 1}">Remove</button></div>
+            ${frow({ label: friendly ? 'Command to run' : 'Command line', path: `prerequisites.${i}.command`, value: pr.command ?? '', mono: true, placeholder: '"app\\prereq.exe" --install', hint: friendly ? 'Must finish successfully before files are copied. Use <span class="mono">' + TOK + '</span> for the install folder.' : '' })}
+            <div class="expert-only">
+              ${frow({ label: 'Success exit codes', path: `prerequisites.${i}.success_codes`, kind: 'int-list', value: listText(pr.success_codes), mono: true, placeholder: '0, 3010' })}
+              ${frow({ label: 'Reboot exit code', path: `prerequisites.${i}.reboot_code`, kind: 'int', value: pr.reboot_code ?? '', mono: true, placeholder: '3010' })}
+            </div>
+          </div>`).join('')}
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <h2>${friendly ? 'File types' : 'File associations'}</h2>
+          <div class="hint">${friendly ? 'Let Windows open your app when someone double-clicks one of its files.' : 'ASSOC ops (registry ProgID, extension and shell verb commands).'}</div>
+        </div>
+        <button type="button" class="btn tiny" data-assoc-add ${assocs.length >= 32 ? 'disabled' : ''}>${friendly ? 'Add file type' : 'Add association'}</button>
+      </div>
+      ${assocs.length === 0 ? `<div class="empty-state">${friendly ? '<strong>No file types registered</strong>Add one if your app opens documents or projects.' : 'No ASSOC ops.'}</div>` : assocs.map((as, i) => `
+        <div class="shortcut-card">
+          <div class="shortcut-head"><strong>File type ${i + 1}</strong><span class="spacer"></span><button type="button" class="btn tiny danger" data-assoc-del="${i}" aria-label="Remove association ${i + 1}">Remove</button></div>
+          ${frow({ label: friendly ? 'Extension' : 'Extension (no dot)', path: `associations.${i}.extension`, value: as.extension ?? '', mono: true, placeholder: 'npad' })}
+          ${frow({ label: 'ProgID', path: `associations.${i}.prog_id`, value: as.prog_id ?? '', mono: true, placeholder: 'Acme.Npad' })}
+          <div class="field">
+            <label for="as-${i}-verbs">${friendly ? 'What double-clicking does' : 'Shell verbs'}</label>
+            <div class="control-col">
+              <textarea id="as-${i}-verbs" class="mono" rows="3" data-mpath="associations.${i}.verbs" data-mkind="verb-map" placeholder="open = &quot;${TOK}\\AcmeStudio.exe&quot; &quot;%1&quot;" spellcheck="false">${esc(verbsText(as.verbs))}</textarea>
+              <div class="hint-line">${friendly ? 'One action per line as <span class="mono">verb = command</span>. <span class="mono">%1</span> is the file path.' : 'Lines of <span class="mono">verb=command</span>. <span class="mono">' + TOK + '</span> expands to the install folder.'}</div>
+            </div>
+          </div>
+        </div>`).join('')}
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <h2>${friendly ? 'After installing' : 'Run after install'}</h2>
+          <div class="hint">${friendly ? 'Optionally run a helper command once setup finishes.' : 'RUN_ON_FINISH op (bit 0 = prompt). Ignored in silent mode, /NOLAUNCH and previews.'}</div>
+        </div>
+      </div>
+      ${frow({ label: friendly ? 'Command' : 'Command', path: 'run_after.command', kind: 'omit-empty', value: runAfter.command ?? '', mono: true, placeholder: '"' + TOK + '\\tools\\first-run.exe"', hint: friendly ? 'Use <span class="mono">' + TOK + '</span> to point at a file in your install folder.' : '' })}
+      <div class="expert-only">
+        ${frow({ label: 'Arguments', path: 'run_after.args', kind: 'omit-empty', value: runAfter.args ?? '', mono: true, placeholder: '--first-run', hint: 'Leave empty to split arguments from the command above.' })}
+      </div>
+      <label class="toggle"><input type="checkbox" data-mpath="run_after.prompt" data-mkind="bool" ${runAfter.prompt ? 'checked' : ''}> <span>${friendly ? 'Ask before running this step' : 'Prompt before running (op flag bit 0)'}</span></label>
+    </div>`;
 }
 
 function toProjectRelative(abs) {
@@ -222,6 +347,7 @@ export function renderProject() {
             </div>
           `).join('')}
         </div>
+        ${parityCards(friendly, m)}
       </div>
 
       <div>
@@ -384,6 +510,45 @@ document.addEventListener('click', async (e) => {
     if (Array.isArray(list) && list[idx]) {
       list.splice(idx, 1);
       if (list.length === 0) delete state.data.manifest.shortcuts;
+      markEdited();
+      requestRerender();
+    }
+    return;
+  }
+
+  if (btn.hasAttribute('data-prereq-add')) {
+    const m = state.data.manifest;
+    if (!Array.isArray(m.prerequisites)) m.prerequisites = [];
+    m.prerequisites.push({ command: '' });
+    markEdited();
+    requestRerender();
+    return;
+  }
+  if (btn.dataset.prereqDel !== undefined && btn.dataset.prereqDel !== '') {
+    const list = state.data.manifest.prerequisites;
+    const idx = Number(btn.dataset.prereqDel);
+    if (Array.isArray(list) && list[idx]) {
+      list.splice(idx, 1);
+      if (list.length === 0) delete state.data.manifest.prerequisites;
+      markEdited();
+      requestRerender();
+    }
+    return;
+  }
+  if (btn.hasAttribute('data-assoc-add')) {
+    const m = state.data.manifest;
+    if (!Array.isArray(m.associations)) m.associations = [];
+    m.associations.push({ extension: '', prog_id: '', verbs: {} });
+    markEdited();
+    requestRerender();
+    return;
+  }
+  if (btn.dataset.assocDel !== undefined && btn.dataset.assocDel !== '') {
+    const list = state.data.manifest.associations;
+    const idx = Number(btn.dataset.assocDel);
+    if (Array.isArray(list) && list[idx]) {
+      list.splice(idx, 1);
+      if (list.length === 0) delete state.data.manifest.associations;
       markEdited();
       requestRerender();
     }

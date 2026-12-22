@@ -100,8 +100,12 @@ swatches in the sidebar switch between four Studio themes — `Midnight`,
 "studioTheme": "midnight" }`) and restored on launch.
 
 - **Basics (Project)** — `xwi.toml` manifest, install layout, payload folder,
-  icon, shortcuts, archive mode/slice size, signing profile. Payload/icon
-  pickers are native folder/file dialogs; paths are stored project-relative.
+  icon, shortcuts, **Before installing** (minimum Windows build + prerequisite
+  commands), **File types** (associations with `verb = command` lines) and
+  **After installing** (run-after command with optional prompt), plus archive
+  mode/slice size and signing profile. Payload/icon pickers are native
+  folder/file dialogs; paths are stored project-relative. Command fields accept
+  `${INSTALLDIR}` for the resolved install folder.
   Friendly mode keeps name, publisher, install scope/folder, app files and
   shortcuts in view, shows a project summary card with **Where to next?**
   quick tiles into the other tabs, and auto-derives the hidden App ID from the

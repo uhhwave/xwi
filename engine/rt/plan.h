@@ -119,8 +119,9 @@ struct Meta {
   uint16_t icon_resource_id = 1;
   uint32_t flags = 0;
   std::string update_manifest;
-  std::string url;       // optional meta tag 11
-  std::string help_url;  // optional meta tag 12
+  std::string url;              // optional meta tag 11
+  std::string help_url;         // optional meta tag 12
+  uint32_t min_windows_build = 0;  // optional meta tag 13
 };
 
 struct Op {

@@ -6,6 +6,7 @@
 #include <propvarutil.h>
 #include <knownfolders.h>
 #include <shellapi.h>
+#include <winternl.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -1337,10 +1338,130 @@ void rollback_journal(const UninstallData& data, bool sandbox, const std::wstrin
 }  // namespace
 
 // ---------------------------------------------------------------------------
-// Preflight and existing-install detection
+// Preflight, prerequisites and file associations
 // ---------------------------------------------------------------------------
 
+// `${INSTALLDIR}` expands to the resolved install directory in command
+// strings; `%VAR%` expansion is delegated to expand_vars.
+std::wstring expand_command(const std::wstring& text, const std::wstring& install_dir) {
+  const std::wstring token = L"${INSTALLDIR}";
+  std::wstring out;
+  out.reserve(text.size());
+  size_t i = 0;
+  while (i < text.size()) {
+    if (text.compare(i, token.size(), token) == 0) {
+      out += install_dir;
+      i += token.size();
+      continue;
+    }
+    out.push_back(text[i++]);
+  }
+  bool missing = false;
+  return expand_vars(out, &missing);
+}
+
+uint32_t windows_build_number() {
+  using Fn = LONG(WINAPI*)(PRTL_OSVERSIONINFOW);
+  HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+  auto fn = ntdll ? reinterpret_cast<Fn>(GetProcAddress(ntdll, "RtlGetVersion")) : nullptr;
+  if (!fn) return 0;
+  RTL_OSVERSIONINFOW info{};
+  info.dwOSVersionInfoSize = sizeof(info);
+  if (fn(&info) != 0) return 0;
+  return info.dwBuildNumber;
+}
+
+std::wstring preflight_build(const Plan& plan) {
+  if (plan.meta.min_windows_build == 0) return std::wstring();
+  const uint32_t actual = windows_build_number();
+  if (actual == 0) return L"Could not determine this PC's Windows build number.";
+  if (actual >= plan.meta.min_windows_build) return std::wstring();
+  return format(L"This app needs Windows build %lu or newer (this PC has build %lu).",
+                static_cast<unsigned long>(plan.meta.min_windows_build),
+                static_cast<unsigned long>(actual));
+}
+
+// PREREQ ops run before any directory, file or registry change.
+std::wstring run_prereqs(const Plan& plan, const InstallOptions& options,
+                         const std::wstring& install_dir, const Progress& progress,
+                         bool& reboot_recommended) {
+  reboot_recommended = false;
+  for (const Op& op : plan.ops) {
+    if (op.code != kOpPrereq) continue;
+    const std::wstring cmd = expand_command(utf8_to_wide(op.command_line), install_dir);
+    log_line(L"install: prerequisite: " + cmd);
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    std::vector<wchar_t> mutable_cmd(cmd.begin(), cmd.end());
+    mutable_cmd.push_back(L'\0');
+    const DWORD flags = options.silent ? CREATE_NO_WINDOW : 0;
+    if (!CreateProcessW(nullptr, mutable_cmd.data(), nullptr, nullptr, FALSE, flags, nullptr,
+                        nullptr, &si, &pi)) {
+      return format(L"Prerequisite could not start (`%s`, error %lu).", cmd.c_str(), GetLastError());
+    }
+    DWORD code = 1;
+    bool cancelled = false;
+    for (;;) {
+      const DWORD wait = WaitForSingleObject(pi.hProcess, 100);
+      if (wait == WAIT_OBJECT_0) {
+        GetExitCodeProcess(pi.hProcess, &code);
+        break;
+      }
+      if (wait != WAIT_TIMEOUT || is_cancelled(progress)) {
+        TerminateProcess(pi.hProcess, 1602);
+        WaitForSingleObject(pi.hProcess, 500);
+        cancelled = true;
+        break;
+      }
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    if (cancelled) return L"cancelled";
+    if (op.reboot_code != 0 && code == op.reboot_code) {
+      reboot_recommended = true;
+      log_line(format(L"install: prerequisite requested a reboot (exit %lu)",
+                      static_cast<unsigned long>(code)));
+      continue;
+    }
+    const bool ok = std::find(op.success_codes.begin(), op.success_codes.end(), code) !=
+                    op.success_codes.end();
+    if (!ok) {
+      return format(L"Prerequisite failed (`%s`, exit code %lu).", cmd.c_str(),
+                    static_cast<unsigned long>(code));
+    }
+  }
+  return std::wstring();
+}
+
+bool do_assoc(InstallCtx& ctx, const Op& op, std::wstring& err) {
+  const bool per_user = ctx.scope != kScopeMachine;
+  const uint16_t hive = per_user ? 0 : 2;  // HKCU\Software\Classes or HKCR
+  const std::wstring classes = per_user ? L"Software\\Classes\\" : L"";
+  const std::wstring ext = L"." + utf8_to_wide(op.extension);
+  const std::wstring prog = utf8_to_wide(op.prog_id);
+  const std::vector<uint8_t> prog_bytes = wide_bytes_z(prog);
+  if (!reg_set_journaled(ctx, hive, classes + ext, L"", REG_SZ, prog_bytes, err)) return false;
+  if (per_user &&
+      !reg_set_journaled(ctx, hive, classes + ext + L"\\OpenWithProgids", prog, REG_NONE, {}, err)) {
+    return false;
+  }
+  if (!reg_set_journaled(ctx, hive, classes + prog, L"", REG_SZ, prog_bytes, err)) return false;
+  for (const std::string& record : op.verbs) {
+    const size_t eq = record.find('=');
+    if (eq == std::string::npos) continue;
+    const std::wstring verb = utf8_to_wide(record.substr(0, eq));
+    const std::wstring command =
+        expand_command(utf8_to_wide(record.substr(eq + 1)), ctx.installDir);
+    const std::wstring key = classes + prog + L"\\shell\\" + verb + L"\\command";
+    if (!reg_set_journaled(ctx, hive, key, L"", REG_SZ, wide_bytes_z(command), err)) return false;
+  }
+  return true;
+}
+
 std::wstring preflight_install(const Plan& plan, const Archive* archive, const InstallOptions& options) {
+  const std::wstring build_problem = preflight_build(plan);
+  if (!build_problem.empty()) return build_problem;
   bool ok = false;
   std::wstring err;
   const std::wstring dir = resolve_install_dir(plan, options, ok, err);
@@ -1424,13 +1545,6 @@ InstallResult run_install(const Plan& plan, const Archive* archive, const Instal
 
   // Validate ops before touching the machine.
   for (const Op& op : plan.ops) {
-    if (op.code == kOpAssoc || op.code == kOpPrereq) {
-      result.message = format(L"install op %u (`%s`) is not implemented in this runtime; refusing to install",
-                              static_cast<unsigned>(op.code),
-                              op.code == kOpAssoc ? L"ASSOC" : L"PREREQ");
-      log_line(L"install: " + result.message);
-      return result;
-    }
     if (op.code == kOpWriteFile) {
       if (options.devPreview) {
         auto it = ctx.devPaths.find(op.file_id);
@@ -1484,6 +1598,16 @@ InstallResult run_install(const Plan& plan, const Archive* archive, const Instal
   if (!preflight.empty()) {
     result.message = preflight;
     log_line(L"install: preflight: " + preflight);
+    return result;
+  }
+
+  const std::wstring prereq_problem =
+      run_prereqs(plan, options, ctx.installDir, progress, result.rebootRecommended);
+  if (!prereq_problem.empty()) {
+    result.message = prereq_problem;
+    result.cancelled = prereq_problem == L"cancelled";
+    result.exitCode = result.cancelled ? 1602 : 1603;
+    log_line(L"install: prerequisite failed: " + prereq_problem);
     return result;
   }
 
@@ -1650,6 +1774,8 @@ InstallResult run_install(const Plan& plan, const Archive* archive, const Instal
       case kOpRegDelete: op_ok = do_reg_delete(ctx, op, err); break;
       case kOpShortcut: op_ok = do_shortcut(ctx, op, err); break;
       case kOpEnvSet: op_ok = do_env_set(ctx, op, err); break;
+      case kOpAssoc: op_ok = do_assoc(ctx, op, err); break;
+      case kOpPrereq: break;  // executed in preflight before any machine change
       case kOpRunOnFinish:
         result.runOnFinish.emplace_back(utf8_to_wide(op.command), utf8_to_wide(op.command_args));
         if (op.flags & kOpFlagPrompt) result.runOnFinishPrompt = true;

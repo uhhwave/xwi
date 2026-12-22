@@ -1084,6 +1084,194 @@ fn reliability_tests(
     Ok(())
 }
 
+/// v1.2 Parity-lite checks: min-build preflight, failing PREREQ, and ASSOC
+/// journaling/cleanup, all through the real stub in a sandbox.
+fn parity_lite_tests(manifest_path: &Path, stub: &Path, temp: &Path) -> CliResult<()> {
+    let fixture_dir = manifest_path
+        .parent()
+        .ok_or_else(|| assert_fail("manifest has no parent directory"))?;
+    let base_toml = std::fs::read_to_string(manifest_path)
+        .map_err(|e| assert_fail(format!("parity: reading manifest: {e}")))?;
+    let app_id = load_project(manifest_path).map_err(map_format)?.manifest.app.id;
+
+    let build_variant = |label: &str, extra: &str| -> CliResult<std::path::PathBuf> {
+        let dir = temp.join(format!("parity-{label}"));
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| assert_fail(format!("parity {label}: creating dir: {e}")))?;
+        for entry in std::fs::read_dir(fixture_dir)
+            .map_err(|e| assert_fail(format!("parity {label}: reading fixture: {e}")))?
+            .flatten()
+        {
+            let name = entry.file_name();
+            if name == "payload" || name == "xwi.toml" {
+                continue;
+            }
+            let dest = dir.join(&name);
+            let meta = entry
+                .metadata()
+                .map_err(|e| assert_fail(format!("parity {label}: metadata: {e}")))?;
+            if meta.is_dir() {
+                let _ = copy_dir_recursive(&entry.path(), &dest);
+            } else {
+                let _ = std::fs::copy(entry.path(), dest);
+            }
+        }
+        let _ = copy_dir_recursive(&fixture_dir.join("payload"), &dir.join("payload"));
+        std::fs::write(dir.join("xwi.toml"), format!("{base_toml}\n{extra}\n"))
+            .map_err(|e| assert_fail(format!("parity {label}: writing manifest: {e}")))?;
+        let out = dir.join("out");
+        let args = BuildArgs {
+            stub: Some(stub.to_path_buf()),
+            sign: None,
+            no_sign: true,
+            single: true,
+            sliced: false,
+            slice_size: None,
+            out: Some(out.clone()),
+            zstd_level: Some(3),
+        };
+        crate::build::run(&dir.join("xwi.toml"), &args)
+            .map_err(|e| assert_fail(format!("parity {label}: build failed: {}", e.message)))?;
+        std::fs::read_dir(&out)
+            .map_err(|e| assert_fail(format!("parity {label}: reading out: {e}")))?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .find(|p| p.extension().is_some_and(|e| e == "exe"))
+            .ok_or_else(|| assert_fail(format!("parity {label}: no setup exe")))
+    };
+
+    // 1. Build floor blocks before any install directory is created.
+    {
+        let exe = build_variant("floor", "[preflight]\nmin_windows_build = 99999")?;
+        let root = temp.join("parity-root-floor");
+        let log = temp.join("parity-floor.log");
+        let out = Command::new(&exe)
+            .args(["/S", "--root"])
+            .arg(&root)
+            .arg(format!("/LOG={}", log.display()))
+            .output()
+            .map_err(|e| assert_fail(format!("parity floor: launch: {e}")))?;
+        if out.status.success() || root.join("install").exists() {
+            return Err(assert_fail(
+                "parity floor: setup should have refused the Windows build floor",
+            ));
+        }
+        let text = std::fs::read_to_string(&log).unwrap_or_default();
+        if !text.contains("needs Windows build") {
+            return Err(assert_fail(format!(
+                "parity floor: build message missing: {}",
+                read_log_preview(&log)
+            )));
+        }
+    }
+
+    // 2. Failing prerequisite aborts before any install directory is created.
+    {
+        let exe = build_variant(
+            "prereq",
+            "[[prerequisites]]\ncommand = \"cmd /c exit 7\"\nsuccess_codes = [0]\n",
+        )?;
+        let root = temp.join("parity-root-prereq");
+        let log = temp.join("parity-prereq.log");
+        let out = Command::new(&exe)
+            .args(["/S", "--root"])
+            .arg(&root)
+            .arg(format!("/LOG={}", log.display()))
+            .output()
+            .map_err(|e| assert_fail(format!("parity prereq: launch: {e}")))?;
+        if out.status.success() || root.join("install").exists() {
+            return Err(assert_fail(
+                "parity prereq: setup should have refused a failed prerequisite",
+            ));
+        }
+        let text = std::fs::read_to_string(&log).unwrap_or_default();
+        if !text.contains("Prerequisite failed") {
+            return Err(assert_fail(format!(
+                "parity prereq: failure message missing: {}",
+                read_log_preview(&log)
+            )));
+        }
+    }
+
+    // 3. File association is journaled and removed on uninstall.
+    {
+        let exe = build_variant(
+            "assoc",
+            "[[associations]]\nextension = \"xwitst\"\nprog_id = \"XwiTest.Parity\"\n\n[associations.verbs]\nopen = '\"${INSTALLDIR}\\AcmeStudio.exe\" \"%1\"'\n",
+        )?;
+        let root = temp.join("parity-root-assoc");
+        let install_log = temp.join("parity-assoc.log");
+        let out = Command::new(&exe)
+            .args(["/S", "--root"])
+            .arg(&root)
+            .arg(format!("/LOG={}", install_log.display()))
+            .output()
+            .map_err(|e| assert_fail(format!("parity assoc: launch: {e}")))?;
+        if !out.status.success() {
+            return Err(assert_fail(format!(
+                "parity assoc: install failed: {}",
+                read_log_preview(&install_log)
+            )));
+        }
+        let key = format!(r"HKCU\Software\xwi-sandbox\{}", crate::devcmd::sandbox_registry_key(&root));
+        let reg_out = Command::new("reg.exe")
+            .args(["query", &key, "/s"])
+            .output()
+            .map_err(|e| assert_fail(format!("parity assoc: reg query: {e}")))?;
+        let reg_text = String::from_utf8_lossy(&reg_out.stdout);
+        if !reg_out.status.success() || !reg_text.contains("XwiTest.Parity") {
+            return Err(assert_fail(format!(
+                "parity assoc: ProgID not registered in the sandbox registry: {reg_text}"
+            )));
+        }
+        let uninstaller = root.join("install").join("unins000.exe");
+        let out = Command::new(&uninstaller)
+            .args(["/S", "--root"])
+            .arg(&root)
+            .arg("--no-shell")
+            .output()
+            .map_err(|e| assert_fail(format!("parity assoc: uninstall: {e}")))?;
+        if !out.status.success() {
+            return Err(assert_fail("parity assoc: uninstall failed"));
+        }
+        let deadline = Instant::now() + SELF_DELETE_WAIT;
+        let key_gone = || {
+            Command::new("reg.exe")
+                .args(["query", &key])
+                .output()
+                .is_ok_and(|o| !o.status.success())
+        };
+        let clean = || {
+            key_gone()
+                && !root.join("install").exists()
+                && sandbox_registry(&root, &app_id).is_none()
+        };
+        while !clean() {
+            if Instant::now() >= deadline {
+                return Err(assert_fail(format!(
+                    "parity assoc: uninstall left artifacts behind (registry {key}, install tree {})",
+                    root.join("install").display()
+                )));
+            }
+            std::thread::sleep(Duration::from_millis(150));
+        }
+    }
+    Ok(())
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let dest = dst.join(entry.file_name());
+        if entry.metadata()?.is_dir() {
+            copy_dir_recursive(&entry.path(), &dest)?;
+        } else {
+            std::fs::copy(entry.path(), dest)?;
+        }
+    }
+    Ok(())
+}
+
 pub fn run(manifest_path: &Path, _sandbox: bool, keep: bool, matrix: bool) -> CliResult<i32> {
     if !manifest_path.is_file() {
         return Err(CliError::new(
@@ -1108,7 +1296,7 @@ pub fn run(manifest_path: &Path, _sandbox: bool, keep: bool, matrix: bool) -> Cl
     let dist = temp.join("dist");
 
     let args = BuildArgs {
-        stub: Some(stub),
+        stub: Some(stub.clone()),
         sign: None,
         no_sign: true,
         single: true,
@@ -1169,6 +1357,16 @@ pub fn run(manifest_path: &Path, _sandbox: bool, keep: bool, matrix: bool) -> Cl
             &temp,
         ) {
             Ok(()) => println!("PASS  xwi test reliability"),
+            Err(e) => {
+                eprintln!("xwi: error: {}", e.message);
+                code = e.code;
+            }
+        }
+    }
+
+    if code == 0 {
+        match parity_lite_tests(manifest_path, &stub, &temp) {
+            Ok(()) => println!("PASS  xwi test parity-lite"),
             Err(e) => {
                 eprintln!("xwi: error: {}", e.message);
                 code = e.code;

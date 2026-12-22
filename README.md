@@ -83,9 +83,12 @@ matching on top of the same theme files - see
 [`studio/README.md`](studio/README.md) and the short
 [comparison page](docs/compare.md).
 
-On the roadmap (not yet in v1): **v1.2 Parity-lite** (launch conditions,
-optional prerequisite command, run-after-install command, file associations as
-plain Studio cards) and **v1.3** (update feed check). Out of scope for v1:
+**v1.2 Parity-lite** is included: a minimum Windows build preflight
+(`[preflight].min_windows_build`), optional prerequisite commands
+(`[[prerequisites]]`, op 9), file associations (`[[associations]]`, op 7) and a
+run-after-install command (`[run_after]`, op 10), all exposed as plain Studio
+cards on Basics. Next on the roadmap: **v1.3** (simple update feed check).
+Out of scope for v1:
 MSI/MSIX authoring, services, COM/ActiveX, SQL/IIS/ODBC, merge modules, a
 WebView2/Tauri installer runtime, ARM64 stubs, RTL/CJK shaping and delta
 updates. See [`AGENTS.md`](AGENTS.md).

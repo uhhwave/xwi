@@ -187,6 +187,9 @@ struct App {
 
   bool customDir = false;
   std::wstring launchPath;
+  std::vector<std::pair<std::wstring, std::wstring>> runOnFinish;
+  bool runOnFinishPrompt = false;
+  bool rebootRecommended = false;
   std::wstring tooltipText;
   D2D1_RECT_F tooltipAnchor{};
   bool hasTooltip = false;
@@ -2431,22 +2434,83 @@ bool browse_for_folder() {
   return true;
 }
 
+std::wstring expand_install_dir_token(const std::wstring& text, const std::wstring& install_dir) {
+  const std::wstring token = L"${INSTALLDIR}";
+  std::wstring out;
+  out.reserve(text.size());
+  size_t i = 0;
+  while (i < text.size()) {
+    if (text.compare(i, token.size(), token) == 0) {
+      out += install_dir;
+      i += token.size();
+      continue;
+    }
+    out.push_back(text[i++]);
+  }
+  return out;
+}
+
 // Returns false only when the app was asked to launch and starting it failed;
 // callers keep the Finish window open with a status hint in that case.
 bool launch_after_install() {
-  if (g.uninstall || !g.done || g.failed || g.launchPath.empty()) return true;
+  if (g.uninstall || !g.done || g.failed) return true;
   if (g.cfg.install.noLaunch || g.cfg.install.sandbox || g.cfg.install.devPreview) return true;
-  if (!launch_checked()) return true;
-  const std::wstring dir = parent_dir(g.launchPath);
-  const HINSTANCE rc = ShellExecuteW(nullptr, L"open", g.launchPath.c_str(), nullptr,
-                                     dir.empty() ? nullptr : dir.c_str(), SW_SHOWNORMAL);
-  if (reinterpret_cast<INT_PTR>(rc) <= 32) {
-    g.statusText = L"Could not start the app. Use Open folder to launch it yourself.";
-    g.statusUntil = now_ms() + 4000.0;
-    if (g.hwnd) InvalidateRect(g.hwnd, nullptr, FALSE);
-    return false;
+  bool ok = true;
+  if (!g.launchPath.empty() && launch_checked()) {
+    const std::wstring dir = parent_dir(g.launchPath);
+    const HINSTANCE rc = ShellExecuteW(nullptr, L"open", g.launchPath.c_str(), nullptr,
+                                       dir.empty() ? nullptr : dir.c_str(), SW_SHOWNORMAL);
+    if (reinterpret_cast<INT_PTR>(rc) <= 32) {
+      g.statusText = L"Could not start the app. Use Open folder to launch it yourself.";
+      g.statusUntil = now_ms() + 4000.0;
+      if (g.hwnd) InvalidateRect(g.hwnd, nullptr, FALSE);
+      ok = false;
+    }
   }
-  return true;
+  if (!g.runOnFinish.empty()) {
+    bool allow = true;
+    if (g.runOnFinishPrompt) {
+      allow = MessageBoxW(g.hwnd, L"This setup can run an extra step now. Allow it?",
+                          L"After install", MB_YESNO | MB_ICONQUESTION) == IDYES;
+    }
+    if (allow) {
+      for (const auto& item : g.runOnFinish) {
+        std::wstring exe = expand_install_dir_token(item.first, g.installDir);
+        std::wstring args = expand_install_dir_token(item.second, g.installDir);
+        std::wstring cmd = exe;
+        if (cmd.find(L' ') != std::wstring::npos && cmd.front() != L'"') {
+          cmd = L"\"" + cmd + L"\"";
+        }
+        if (!args.empty()) cmd += L" " + args;
+        log_line(L"ui: run after install: " + cmd);
+        STARTUPINFOW si{};
+        si.cb = sizeof(si);
+        PROCESS_INFORMATION pi{};
+        std::vector<wchar_t> mutable_cmd(cmd.begin(), cmd.end());
+        mutable_cmd.push_back(L'\0');
+        if (!CreateProcessW(nullptr, mutable_cmd.data(), nullptr, nullptr, FALSE, 0, nullptr,
+                            nullptr, &si, &pi)) {
+          g.statusText = L"An extra step could not start. Check the install log.";
+          g.statusUntil = now_ms() + 4000.0;
+          if (g.hwnd) InvalidateRect(g.hwnd, nullptr, FALSE);
+          ok = false;
+          continue;
+        }
+        WaitForSingleObject(pi.hProcess, INFINITE);
+        DWORD code = 0;
+        GetExitCodeProcess(pi.hProcess, &code);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        if (code != 0) {
+          g.statusText = L"An extra step returned an error. Check the install log.";
+          g.statusUntil = now_ms() + 4000.0;
+          if (g.hwnd) InvalidateRect(g.hwnd, nullptr, FALSE);
+          ok = false;
+        }
+      }
+    }
+  }
+  return ok;
 }
 
 void start_install() {
@@ -2537,6 +2601,13 @@ void finish_install(const InstallResult& r) {
   if (r.ok) {
     g.installDir = r.installDir;
     g.launchPath = r.launchPath;
+    g.runOnFinish = r.runOnFinish;
+    g.runOnFinishPrompt = r.runOnFinishPrompt;
+    g.rebootRecommended = r.rebootRecommended;
+    if (r.rebootRecommended) {
+      g.statusText = L"A prerequisite requested a restart. Restart your PC before using the app.";
+      g.statusUntil = now_ms() + 8000.0;
+    }
     g.stage = 3;
     g.fraction = 1.0f;
     g.shown = 1.0f;

@@ -346,6 +346,8 @@ pub struct Meta {
     pub url: String,
     /// Optional support URL (`meta` tag 12, omitted when empty).
     pub help_url: String,
+    /// Optional minimum Windows build number (`meta` tag 13, omitted when 0).
+    pub min_windows_build: u32,
 }
 
 // ---------------------------------------------------------------------------
@@ -1259,6 +1261,9 @@ fn encode_meta(meta: &Meta) -> Vec<u8> {
     if !meta.help_url.is_empty() {
         put_tlv1(&mut out, 12, &str_payload(&meta.help_url));
     }
+    if meta.min_windows_build != 0 {
+        put_tlv1(&mut out, 13, &u32_payload(meta.min_windows_build));
+    }
     out
 }
 
@@ -1764,6 +1769,7 @@ fn decode_meta(payload: &[u8]) -> Result<Meta> {
         update_manifest: wire::req_str(&fields, 10, "meta.update_manifest")?.to_string(),
         url: wire::field_str(&fields, 11, "meta.url")?.unwrap_or("").to_string(),
         help_url: wire::field_str(&fields, 12, "meta.help_url")?.unwrap_or("").to_string(),
+        min_windows_build: wire::field_u32(&fields, 13, "meta.min_windows_build")?.unwrap_or(0),
     })
 }
 
@@ -2376,6 +2382,7 @@ mod tests {
                 update_manifest: String::new(),
                 url: String::new(),
                 help_url: String::new(),
+                min_windows_build: 0,
             },
             ops: vec![
                 Op::new(OpKind::CreateDir {

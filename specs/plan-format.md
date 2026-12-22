@@ -76,8 +76,9 @@ Strings are `length u32 | bytes` (UTF-8, no NUL). Enums are u16. Colors are
 Required fields:
 
 Each meta payload is a sequence of TLV fields. Tags 1-10 are required and each
-appears exactly once; optional tags 11-12 appear at most once and only when
-non-empty (older readers skip them, so emitting them stays within plan v2).
+appears exactly once; optional tags 11-13 appear at most once, omitted when
+empty/zero (older readers skip unknown tags, so emitting them stays within
+plan v2).
 Types are encoded directly as the tag payload (string as `length u32 | bytes`,
 u16 as 2 bytes, u32 as 4 bytes).
 
@@ -95,6 +96,7 @@ u16 as 2 bytes, u32 as 4 bytes).
 | 10 | update_manifest | string, may be empty |
 | 11 | url | string, optional; omitted when empty (apps & features `URLInfoAbout`) |
 | 12 | help_url | string, optional; omitted when empty (apps & features `HelpLink`) |
+| 13 | min_windows_build | u32, optional; omitted when 0 (`RtlGetVersion().dwBuildNumber` floor) |
 
 ## Ops section
 
@@ -138,10 +140,16 @@ Enums:
 - Shortcut location: 0 desktop, 1 start menu, 2 startup.
 - ENV_SET scope: 0 user, 1 machine.
 
-v1 executes ops 1-6, 8 and 10. Ops 7 and 9 are defined so plans remain
-forward-readable; the v1 runtime logs them as unimplemented and fails the
-install before the commit step. No op may name a path that escapes the install
-directory.
+v1 executes ops 1-10; ops 11 and 12 are reserved and skipped with a warning.
+`PREREQ` (9) runs before any directory, file or registry change, honoring
+`success_codes` and treating `reboot_code` as a reboot recommendation;
+`ASSOC` (7) registers extensions/ProgIDs/verb commands under
+`HKCU\Software\Classes` (per-user) or `HKCR` (machine), journaled for rollback
+and uninstall; `RUN_ON_FINISH` (10) collects commands for Finish (op flag bit 0
+prompts, ignored in silent mode, `/NOLAUNCH`, sandbox and dev previews). In
+`ASSOC`, `PREREQ` and `RUN_ON_FINISH` command strings, `${INSTALLDIR}` expands
+to the resolved install directory. No op may name a path that escapes the
+install directory.
 
 The uninstaller and Apps & Features registration are runtime behavior driven
 by the meta section (journal + `name`, `version`, `publisher`,

@@ -531,6 +531,24 @@ bool parse_meta(const uint8_t* p, size_t n, Meta& meta, std::wstring& err) {
       }
     }
   }
+  {
+    const Tlv* f = nullptr;
+    int count = 0;
+    for (const Tlv& field : fields) {
+      if (field.tag == 13 && field.version == 1) {
+        f = &field;
+        ++count;
+      }
+    }
+    if (count > 1) {
+      err = L"meta: duplicate field 13";
+      return false;
+    }
+    if (count == 1 && !value_u32(*f, meta.min_windows_build)) {
+      err = L"meta: min_windows_build is not a valid u32";
+      return false;
+    }
+  }
   if (meta.app_id.empty()) {
     err = L"meta: app_id must not be empty";
     return false;
@@ -609,11 +627,22 @@ bool parse_op(const uint8_t* p, size_t n, uint16_t code, uint16_t flags, Op& op,
     case kOpAssoc: {
       if (!field_str(fields, 1, op.extension, err, w, L"extension")) return false;
       if (!field_str(fields, 2, op.prog_id, err, w, L"prog_id")) return false;
+      if (op.extension.empty() || op.prog_id.empty() ||
+          op.extension.find_first_of(".\\/") != std::string::npos) {
+        err = what + L": invalid extension or prog_id";
+        return false;
+      }
       for (const Tlv& f : fields) {
         if (f.tag == 3 && f.version == 1) {
           std::string verb;
           if (!value_str(f, verb)) {
             err = what + L": verb record is not a string";
+            return false;
+          }
+          const size_t eq = verb.find('=');
+          if (eq == std::string::npos || eq == 0 || verb.find('=', eq + 1) != std::string::npos ||
+              verb.substr(eq + 1).empty()) {
+            err = what + L": verb must be `verb=command`";
             return false;
           }
           op.verbs.push_back(verb);
@@ -643,11 +672,20 @@ bool parse_op(const uint8_t* p, size_t n, uint16_t code, uint16_t flags, Op& op,
         }
       }
       if (!field_u32(fields, 3, op.reboot_code, err, w, L"reboot_code")) return false;
+      if (op.command_line.empty()) {
+        err = what + L": empty command_line";
+        return false;
+      }
+      if (op.success_codes.empty()) op.success_codes.push_back(0);
       return true;
     }
     case kOpRunOnFinish:
       if (!field_str(fields, 1, op.command, err, w, L"command")) return false;
       if (!field_str(fields, 2, op.command_args, err, w, L"args")) return false;
+      if (op.command.empty()) {
+        err = what + L": empty command";
+        return false;
+      }
       return true;
     default:
       return true;

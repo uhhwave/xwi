@@ -13,18 +13,19 @@ the competitor (Advanced Installer) sells an enterprise tree with 30+ static
 themes; we sell a gorgeous installer in four clicks with real runtime
 previews. Roadmap, in order:
 
-- **v1.1 Showcase (current):** curated theme gallery in `theme.rs` as data
+- **v1.1 Showcase (done):** curated theme gallery in `theme.rs` as data
   (`neutral`, `quiet-dark`, `vivid` + new presets, each validated with
   light/dark variants), live mini-previews + real runtime previews in the
   wizard and Appearance, wizard recipes (Standard app / Game launcher /
   No-admin utility / System-aware app) that prefill plain fields, logo accent
   color extraction, and a short docs comparison page.
-- **v1.2 Parity-lite:** only the four things indies miss from enterprise
-  suites — launch conditions (minimum Windows build preflight), optional
-  prerequisite command (existing `PREREQ` op 9), run-after-install command
-  (`RUN_ON_FINISH` op 10), and file associations (`ASSOC` op 7), all surfaced
-  as plain Studio cards.
-- **v1.3 Update feed:** `app.update_manifest` + a simple in-app update check.
+- **v1.2 Parity-lite (done):** launch conditions (minimum Windows build
+  preflight via `RtlGetVersion`, optional meta tag 13), optional prerequisite
+  command (`PREREQ` op 9), run-after-install command (`RUN_ON_FINISH` op 10)
+  and file associations (`ASSOC` op 7), all surfaced as plain Studio cards on
+  Basics.
+- **v1.3 Update feed (current):** `app.update_manifest` (already in plan meta
+  tag 10) + a simple in-app check-and-link on Finish.
 
 **Explicit non-goals** (do not start unless asked): MSI/MSIX authoring,
 services, COM/ActiveX, SQL/IIS/ODBC, merge modules, a WebView2/Tauri installer
@@ -345,16 +346,16 @@ the missing path in the log and no install dir created.
 
 ## Known state and traps
 
-Last verified **2026-12-21** (local Windows 11 x64, 125% DPI, heavily loaded
+Last verified **2026-12-22** (local Windows 11 x64, 125% DPI, heavily loaded
 desktop):
 
 - `cargo test --workspace` green; `xwi test --manifest
-  specs\golden\sample\xwi.toml` PASS for both `per-user` and `reliability`
-  with no leftover sandbox key; `xwi_rt.exe --selftest specs\golden` PASS
-  (`expected.plan`, 9 ops, 5 scenes); fresh sample `xwi build --no-sign` +
-  `xwi verify` PASS (990,745 bytes unsigned, stub 697,344, blocks at 704000);
-  `stubs/stub-x64.exe` = **697,344 bytes** (inbox DLLs only, no VC runtime
-  imports; unchanged in v1.1 - no C++ edits). Studio backend tests green (14
+  specs\golden\sample\xwi.toml` PASS for `per-user`, `reliability` and
+  `parity-lite` with no leftover sandbox key; `xwi_rt.exe --selftest
+  specs\golden` PASS (`expected.plan`, 9 ops, 5 scenes); fresh sample `xwi
+  build --no-sign` + `xwi verify` PASS (stub 715,264, blocks at 721920);
+  `stubs/stub-x64.exe` = **715,264 bytes** (inbox DLLs only, no VC runtime
+  imports; rebuilt for v1.2 C++ changes). Studio backend tests green (14
   tests, including gallery resolution, recipes, logo data URL and save
   conflict); frontend JS syntax-checked. Visual regression PASS for all 24
   committed baselines in `specs/visual/baselines/` (`scripts/
@@ -382,6 +383,20 @@ desktop):
   new preset rendered through the real runtime, live animation frame-by-frame,
   and dark-OS variant switching for the 10 new presets. `v11` scratch project
   was deleted after the run; no Studio process or sandbox key left behind.
+- **v1.2 Parity-lite (2026-12-22):** `[preflight].min_windows_build` (meta tag
+  13, `RtlGetVersion`), `[[prerequisites]]` (op 9, preflight before any machine
+  change), `[[associations]]` (op 7, HKCU\Software\Classes per-user / HKCR
+  machine, journaled) and `[run_after]` (op 10, Finish with optional prompt);
+  `${INSTALLDIR}` expands in command strings. `xwi test parity-lite` passes
+  build-floor rejection, failing-prerequisite rejection, and association
+  registration/removal. CDP E2E of the new Basics cards passed 8/8 in both
+  Friendly and Expert: minimum Windows build select, add prerequisite with
+  exit codes and reboot code, add association with `verb = command` lines,
+  run-after command + prompt, validation "Valid"/"All good", Ctrl+S persisted
+  all four sections to `xwi.toml`. Screenshots `v12-01`/`v12-02` inspected;
+  fixed two real UX bugs found here (`reboot_code` string vs u32, overlapping
+  Extension/ProgID fields). `run_after` prompt uses a native MessageBoxW and
+  is skipped in silent mode, `/NOLAUNCH`, sandbox and dev previews.
 - Studio preview verified earlier via CDP for the base flow: stub renders a
   900x560 BMP offscreen, Studio crops the caption to 900x526 and shows it as a
   PNG; the preview DPI buttons, QA contact sheet dialog, inline Try-again error
@@ -400,8 +415,10 @@ desktop):
   `all_presets_resolve_and_pass_contrast`). The runtime consumes every token;
   the old gradient blooms, glossy button/tile and fixed type sizes are gone.
   Optional meta tags 11/12 carry `app.url` / `app.help_url` (emitted only when
-  non-empty, so all goldens stay unchanged). Palette variants are opt-in per
-  theme file (`has_light`/`has_dark` reset in `Theme::from_tokens` and
+  non-empty, so all goldens stay unchanged); optional tag 13 carries
+  `preflight.min_windows_build` (emitted only when non-zero). `${INSTALLDIR}`
+  expands in `ASSOC`, `PREREQ` and `RUN_ON_FINISH` command strings. Palette
+  variants are opt-in per theme file (`has_light`/`has_dark` reset in `Theme::from_tokens` and
   `parse_theme`), so a single-palette theme such as light `vivid` keeps its
   palette on a dark-mode OS instead of borrowing a preset's dark variant.
 - Installer/M1 UI + reliability state: preflight (path shape/write access/free
@@ -431,10 +448,15 @@ desktop):
   recovery, upgrade backup/rollback restoring v1, locked launch/payload files,
   and the accessibility probe; URL/ARP values were also verified end-to-end
   from a temp project.
-- Sample with the current stub builds at ~991 KB single-exe (990,745 bytes
-  unsigned); `xwi test` fixture build was 1,037,117 bytes. Not a gate, just a
+- Sample with the current stub builds at ~1.01 MB single-exe (1,014,830 bytes
+  unsigned); `xwi test` fixture build was 1,063,086 bytes. Not a gate, just a
   sanity check. Stub gate: `< 2.5 MB`.
 - **Unverified / open:**
+  - v1.2 UI/runtime gaps: the `[run_after]` native confirmation dialog, actual
+    extra-command launch on Finish, reboot-recommendation status hint, and
+    Explorer double-click behavior of a registered file association were not
+    visually/captively exercised (format, journal and rejection paths are
+    gated by `xwi test parity-lite`).
   - v1.1 visual gaps (see the v1.1 bullet above): the 10 new presets are not in
     the 24 committed visual baselines (only `neutral`, `quiet-dark`, `vivid`
     are); the logo accent matcher's monochrome-logo notice and dark-OS variant

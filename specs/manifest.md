@@ -49,6 +49,26 @@ target = "AcmeStudio.exe"     # relative to install dir
 args = ""                     # optional
 icon = "AcmeStudio.exe,0"     # optional
 app_user_model_id = ""        # optional, 1..128 chars if set
+
+[preflight]                   # optional
+min_windows_build = 19045     # optional, 10240..1000000, checked via RtlGetVersion
+
+[[prerequisites]]             # optional, 0..16 entries
+command = '"app\\prereq.exe" --install'
+success_codes = [0]           # optional, default [0], at most 16
+reboot_code = 3010            # optional, default 0 (none)
+
+[[associations]]              # optional, 0..32 entries
+extension = "npad"            # no leading dot
+prog_id = "Acme.Npad"
+
+[associations.verbs]          # optional, at most 16 verbs
+open = '"${INSTALLDIR}\\AcmeStudio.exe" "%1"'
+
+[run_after]                   # optional
+command = '"${INSTALLDIR}\\tools\\first-run.exe"'
+args = "--first-run"          # optional; empty = split from command
+prompt = false                # optional, ask before running
 ```
 
 ### Field rules
@@ -79,6 +99,27 @@ app_user_model_id = ""        # optional, 1..128 chars if set
 - `install.icon`: path to a `.ico` file, at most 1 MB.
 - `shortcuts[].target`: relative path; `shortcuts[].location` maps to the
   plan's shortcut location enum.
+- `preflight.min_windows_build`: optional Windows build number in
+  `10240..=1000000` (e.g. `19045` = Windows 10 22H2, `26100` = Windows 11
+  24H2). Checked with `RtlGetVersion` before any file or registry write; a
+  lower build fails with the required and actual build numbers.
+- `prerequisites[].command`: 1..=1024 printable characters; runs before any
+  machine change with `${INSTALLDIR}` expanded to the resolved install
+  directory. `success_codes` defaults to `[0]`; `reboot_code` (non-zero) marks
+  a reboot recommendation instead of a failure. In silent mode the command is
+  started with `CREATE_NO_WINDOW`; cancellation terminates it.
+- `associations[].extension`: 1..=32 letters, digits, `_` or `-`, no leading
+  dot. `prog_id`: 1..=128 letters, digits, `.`, `_` or `-`. `verbs` maps verb
+  names (`[A-Za-z0-9_-]`, at most 16) to command lines (1..=1024 printable
+  characters). Registered under `HKCU\Software\Classes` for per-user scope and
+  `HKCR` for machine scope, journaled for rollback and uninstall.
+- `run_after.command`: 1..=1024 printable characters; `args` at most 2048;
+  `prompt` asks for confirmation. Emits `RUN_ON_FINISH` (op flag bit 0 when
+  prompting). Ignored in silent mode, `/NOLAUNCH`, sandbox and dev previews.
+- `${INSTALLDIR}` in prerequisite, association verb and run-after command
+  strings expands to the resolved install directory. Other `%VAR%` tokens are
+  expanded with `GetEnvironmentVariableW`; `%1` in association commands is
+  untouched.
 - `archive.slice_size`: integer followed by `M` or `G` (binary multiples).
   Ignored unless mode resolves to `sliced`.
 - `ui.theme`: relative path to a theme TOML file.
@@ -91,16 +132,21 @@ The compiler (`xwi-format`) turns the manifest plus its inputs into a plan and
 an archive index without any other user input:
 
 1. **Meta**: from `[app]` and `[install].dir` / `launch` /
-   `icon_resource_id`.
-2. **Ops**:
+   `icon_resource_id`, plus `[preflight].min_windows_build` (optional meta tag
+   13).
+2. **Ops**, in order:
+   - `PREREQ` for each `[[prerequisites]]` entry, first in the op list; the
+     runtime executes them before any machine change.
    - `CREATE_DIR` for every payload subdirectory (relative to the install dir),
      sorted by path, parents before children. The runtime creates the install
      directory itself before executing any op.
    - `WRITE_FILE` for every payload file, sorted by path, flags `overwrite`.
      `file_id` is the position in the index.
    - `SHORTCUT` for each `[[shortcuts]]` entry, in manifest order.
-   Nothing else is emitted in v1. ARP/uninstall registration is runtime
-   behavior (see `plan-format.md`).
+   - `ASSOC` for each `[[associations]]` entry, in manifest order (verbs sorted
+     by name).
+   - `RUN_ON_FINISH` for `[run_after]` when `command` is set.
+   ARP/uninstall registration is runtime behavior (see `plan-format.md`).
 3. **Scenes**: the built-in v1 scenes below, using the string keys listed.
    The uninstall scene (7) lives in the engine, not in the plan.
 4. **Theme**: resolved color tokens and numbers from the theme file.

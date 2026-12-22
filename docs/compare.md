@@ -16,6 +16,7 @@ plainly where xWI fits and where it does not.
 | Live preview | Studio renders the in-progress theme through the real stub via `preview_wizard` / `preview` (offscreen snapshot, no window) | Designer preview, usually not the real runtime |
 | Signing | Signed uninstaller first, setup signed last, verify after signing, never modify a signed binary | Full signing integration |
 | Install / uninstall | Per-user (no UAC) or per-machine, WAL journal with rollback, cancel/resume uninstall, ARP metadata, single-instance mutex | Broad coverage plus enterprise deployment features |
+| Parity-lite extras | Minimum Windows build preflight, prerequisite commands, file associations, run-after-install command | Broader launch conditions, custom actions and prerequisite bundles |
 | Scoped out of v1 | MSI/MSIX, services, COM/ActiveX, SQL/IIS/ODBC, merge modules, ARM64 stubs, RTL/CJK shaping, delta updates | Core features |
 
 ## Why the runtime is small
@@ -46,12 +47,13 @@ atomic with on-disk conflict detection.
 
 ## What is intentionally not here yet
 
-The plan in [`AGENTS.md`](../AGENTS.md) puts these next:
+Shipped as **v1.2 Parity-lite**: launch conditions (minimum Windows build),
+optional prerequisite command, run-after-install command and file associations,
+each a plain Studio card on Basics.
 
-- **v1.2 Parity-lite:** launch conditions (minimum Windows build), optional
-  prerequisite command, run-after-install command, file associations - each a
-  plain Studio card.
-- **v1.3:** an app update feed check.
+The plan in [`AGENTS.md`](../AGENTS.md) puts this next:
+
+- **v1.3:** an app update feed check-and-link.
 
 Out of scope for v1: MSI/MSIX authoring, services, COM/ActiveX, SQL/IIS/ODBC,
 merge modules, a WebView2/Tauri installer runtime, ARM64 stubs, RTL/CJK

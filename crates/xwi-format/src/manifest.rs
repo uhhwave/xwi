@@ -17,6 +17,8 @@ use crate::paths::validate_index_path;
 pub const MANIFEST_VERSION: u32 = 1;
 pub const MAX_ICON_BYTES: u64 = 1024 * 1024;
 pub const MAX_SHORTCUTS: usize = 16;
+pub const MAX_PREREQUISITES: usize = 16;
+pub const MAX_ASSOCIATIONS: usize = 32;
 
 const MIB: u64 = 1024 * 1024;
 const GIB: u64 = 1024 * MIB;
@@ -37,9 +39,86 @@ pub struct Manifest {
     pub signing: SigningSection,
     #[serde(default)]
     pub shortcuts: Vec<ShortcutSection>,
+    /// Optional Windows build floor checked before anything is installed.
+    #[serde(default, skip_serializing_if = "PreflightSection::is_empty")]
+    pub preflight: PreflightSection,
+    /// Commands that must succeed before files are installed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prerequisites: Vec<PrerequisiteSection>,
+    /// File type registrations (op 7).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub associations: Vec<AssociationSection>,
+    /// Optional command run after installation finishes (op 10).
+    #[serde(default, skip_serializing_if = "RunAfterSection::is_empty")]
+    pub run_after: RunAfterSection,
     /// Optional scene overrides, keyed by numeric built-in scene id.
     #[serde(default)]
     pub scenes: BTreeMap<String, SceneOverride>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PreflightSection {
+    /// Minimum Windows build number, e.g. `19045` for Windows 10 22H2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_windows_build: Option<u32>,
+}
+
+impl PreflightSection {
+    pub fn is_empty(&self) -> bool {
+        self.min_windows_build.is_none()
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PrerequisiteSection {
+    /// Full command line to run before installation. `${INSTALLDIR}` expands to
+    /// the resolved install directory.
+    pub command: String,
+    /// Exit codes that count as success (default `[0]`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub success_codes: Vec<u32>,
+    /// Exit code that means a reboot is needed (default `0` = none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reboot_code: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AssociationSection {
+    /// Extension without the leading dot, e.g. `npad`.
+    pub extension: String,
+    /// ProgID to register, e.g. `Acme.Npad`.
+    pub prog_id: String,
+    /// Shell verbs mapped to their command lines (`verb = command`).
+    #[serde(default)]
+    pub verbs: BTreeMap<String, String>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RunAfterSection {
+    /// Command to run after a successful install. `${INSTALLDIR}` expands to
+    /// the resolved install directory.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub command: String,
+    /// Arguments for `command`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub args: String,
+    /// Ask for confirmation before running the command.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub prompt: bool,
+}
+
+impl RunAfterSection {
+    pub fn is_empty(&self) -> bool {
+        self.command.is_empty() && self.args.is_empty() && !self.prompt
+    }
 }
 
 /// A scene override. Only the fields present here change from the built-in.
@@ -619,6 +698,119 @@ impl Manifest {
                     &key("app_user_model_id"),
                     "must be 1..=128 printable characters when set".into(),
                 );
+            }
+        }
+
+        // [preflight]
+        if let Some(build) = self.preflight.min_windows_build {
+            if !(10240..=1_000_000).contains(&build) {
+                push(
+                    "preflight.min_windows_build",
+                    format!("`{build}` must be a Windows build number between 10240 and 1000000"),
+                );
+            }
+        }
+
+        // [[prerequisite]]
+        if self.prerequisites.len() > MAX_PREREQUISITES {
+            push(
+                "prerequisites",
+                format!(
+                    "{} prerequisites given; at most {MAX_PREREQUISITES} are allowed",
+                    self.prerequisites.len()
+                ),
+            );
+        }
+        for (index, prereq) in self.prerequisites.iter().enumerate() {
+            let key = |field: &str| format!("prerequisites[{index}].{field}");
+            if prereq.command.trim().is_empty()
+                || !printable(&prereq.command)
+                || prereq.command.chars().count() > 1024
+            {
+                push(
+                    &key("command"),
+                    "must be 1..=1024 printable characters".into(),
+                );
+            }
+            if prereq.success_codes.len() > 16 {
+                push(&key("success_codes"), "at most 16 exit codes are allowed".into());
+            }
+            if let Some(code) = prereq.reboot_code {
+                if code == 0 {
+                    push(&key("reboot_code"), "omit the key instead of setting 0".into());
+                }
+            }
+        }
+
+        // [[association]]
+        if self.associations.len() > MAX_ASSOCIATIONS {
+            push(
+                "associations",
+                format!(
+                    "{} associations given; at most {MAX_ASSOCIATIONS} are allowed",
+                    self.associations.len()
+                ),
+            );
+        }
+        for (index, assoc) in self.associations.iter().enumerate() {
+            let key = |field: &str| format!("associations[{index}].{field}");
+            let ext = &assoc.extension;
+            if ext.is_empty()
+                || ext.chars().count() > 32
+                || !ext
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            {
+                push(
+                    &key("extension"),
+                    format!(
+                        "`{ext}` must be 1..=32 letters, digits, `_` or `-` without the leading dot"
+                    ),
+                );
+            }
+            let prog = &assoc.prog_id;
+            if prog.is_empty()
+                || prog.chars().count() > 128
+                || !prog
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+            {
+                push(
+                    &key("prog_id"),
+                    format!("`{prog}` must be 1..=128 letters, digits, `.`, `_` or `-`"),
+                );
+            }
+            if assoc.verbs.len() > 16 {
+                push(&key("verbs"), "at most 16 verbs are allowed".into());
+            }
+            for (verb, command) in &assoc.verbs {
+                let vkey = format!("associations[{index}].verbs.{verb}");
+                if verb.is_empty()
+                    || verb.chars().count() > 32
+                    || !verb
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+                {
+                    push(&vkey, "verb must be 1..=32 letters, digits, `_` or `-`".into());
+                }
+                if command.trim().is_empty() || !printable(command) || command.chars().count() > 1024 {
+                    push(&vkey, "command must be 1..=1024 printable characters".into());
+                }
+            }
+        }
+
+        // [run_after]
+        let run_after = &self.run_after;
+        if run_after.command.is_empty() {
+            if !run_after.args.is_empty() || run_after.prompt {
+                push("run_after.command", "must be set when args or prompt is used".into());
+            }
+        } else {
+            if !printable(&run_after.command) || run_after.command.chars().count() > 1024 {
+                push("run_after.command", "must be at most 1024 printable characters".into());
+            }
+            if !printable(&run_after.args) || run_after.args.chars().count() > 2048 {
+                push("run_after.args", "must be at most 2048 printable characters".into());
             }
         }
 
