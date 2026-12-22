@@ -48,6 +48,7 @@ struct Args {
   int snapshotPercent = 0;
   bool snapshotCancelling = false;
   std::wstring snapshotFile;
+  std::string snapshotLocale;
   std::wstring a11yProbe;
   int screen = 0;
 };
@@ -119,6 +120,7 @@ void usage() {
       L"  --snapshot-dark | --snapshot-light  force the host light/dark variant\n"
       L"  --snapshot-progress S:P[:C] snapshot a busy progress state (stage 1-4, percent, C=cancelling)\n"
       L"  --snapshot-file <path>     current file label for a progress snapshot\n"
+      L"  --snapshot-locale <id>     force a locale id for snapshots / a11y probes\n"
       L"  --a11y-probe <file>  write the accessible control tree for a scene (test hook)\n"
       L"  --cancel-after-progress <n>  test hook: cancel after n progress steps (silent)\n"
       L"  --crash-after-progress <n>   test hook: terminate abruptly after n progress steps (silent)\n"
@@ -338,6 +340,12 @@ bool parse_args(const std::vector<std::wstring>& argv, Args& args, std::wstring&
         return false;
       }
       args.snapshotFile = argv[++i];
+    } else if (same(a.c_str(), L"--snapshot-locale")) {
+      if (i + 1 >= argv.size()) {
+        err = L"--snapshot-locale requires a locale id";
+        return false;
+      }
+      args.snapshotLocale = wide_to_utf8(argv[++i]);
     } else if (same(a.c_str(), L"--cancel-after-progress")) {
       if (i + 1 >= argv.size()) {
         err = L"--cancel-after-progress requires a count";
@@ -610,6 +618,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     config.snapshot_percent = args.snapshotPercent;
     config.snapshot_cancelling = args.snapshotCancelling;
     config.snapshot_file = args.snapshotFile;
+    config.snapshot_locale = args.snapshotLocale;
     config.a11y_probe = args.a11yProbe;
     return run_ui(instance, config);
   }
@@ -710,6 +719,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
   config.snapshot_percent = args.snapshotPercent;
   config.snapshot_cancelling = args.snapshotCancelling;
   config.snapshot_file = args.snapshotFile;
+  config.snapshot_locale = args.snapshotLocale;
   config.a11y_probe = args.a11yProbe;
   return run_ui(instance, config);
 }

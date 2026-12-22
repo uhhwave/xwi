@@ -92,6 +92,8 @@ fresh sandbox roots under the same temp workspace:
 - runs `--a11y-probe` on the welcome and options scenes and asserts names,
   roles (`43` button, `44` check button), states/values, default actions and
   non-negative bounds without touching the project or sandbox root;
+- runs a language check: the multi-locale fixture exposes the Welcome language
+  switch and honors `--snapshot-locale`;
 - runs a license-screen check: a licensed variant of the fixture exposes the
   license checkbox in the accessibility probe with the primary action gated
   until acceptance;
@@ -259,6 +261,7 @@ The produced installer accepts:
 | `--snapshot-dark` / `--snapshot-light` | `--snapshot` only: force the host light/dark variant selection (visual baselines pass `--snapshot-dark`) |
 | `--snapshot-progress STAGE:PERCENT[:C]` | `--snapshot` only: render the progress scene busy at stage `1..4`, percent `0..100`; trailing `:C` shows the cancelling/rollback state |
 | `--snapshot-file <path>` | `--snapshot-progress` only: show a current file label and its percent on the progress page |
+| `--snapshot-locale <id>` | force the UI locale id for snapshots / a11y probes |
 | `--cancel-after-progress <n>` | test hook: after `n` progress reports report cancellation (silent install/uninstall), used by `xwi test` |
 | `--crash-after-progress <n>` | test hook: terminate abruptly after the `n`th progress report (silent install), used to leave an uncommitted journal |
 | `--a11y-probe <file>` | UI path test hook: expose the MSAA accessibility tree through `WM_GETOBJECT`, write one `name\|role=N\|state=N\|action=Press[\|value=Checked]\|bounds=WxH` line per element to `<file>`, exit `0`; combines with `--screen`/`--root`/`--plan`; skips the single-instance mutex and never creates/installs anything |

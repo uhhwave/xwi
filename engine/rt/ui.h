@@ -38,6 +38,8 @@ struct UiConfig {
   bool snapshot_cancelling = false;
   // Optional current file label shown on progress snapshots (QA).
   std::wstring snapshot_file;
+  // Optional locale id forcing the UI language for snapshots / a11y probes.
+  std::string snapshot_locale;
   // Non-empty: render once into a hidden window and write the accessible
   // children (name|role|action per line) to this path, then exit (test hook).
   std::wstring a11y_probe;

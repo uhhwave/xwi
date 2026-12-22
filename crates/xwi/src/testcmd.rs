@@ -1419,6 +1419,29 @@ fn license_tests(manifest_path: &Path, stub: &Path, temp: &Path) -> CliResult<()
     Ok(())
 }
 
+/// v1.3 language check: multi-locale plans expose a language switch and honor
+/// `--snapshot-locale` for deterministic captures.
+fn language_tests(setup: &Path, temp: &Path) -> CliResult<()> {
+    let probe = temp.join("lang-a11y.txt");
+    let out = Command::new(setup)
+        .args(["--screen", "1", "--snapshot-locale", "de-DE", "--a11y-probe"])
+        .arg(&probe)
+        .output()
+        .map_err(|e| assert_fail(format!("language: a11y probe: {e}")))?;
+    if !out.status.success() {
+        return Err(assert_fail("language: a11y probe exited with failure"));
+    }
+    let text = std::fs::read_to_string(&probe)
+        .map_err(|e| assert_fail(format!("language: reading probe: {e}")))?;
+    if !text.contains("locale=de-DE")
+        || !text.contains("Language: de-DE (current)")
+        || !text.contains("Language: en-US")
+    {
+        return Err(assert_fail(format!("language: probe unexpected:\n{text}")));
+    }
+    Ok(())
+}
+
 fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dst)?;
     for entry in std::fs::read_dir(src)? {
@@ -1538,6 +1561,16 @@ pub fn run(manifest_path: &Path, _sandbox: bool, keep: bool, matrix: bool) -> Cl
     if code == 0 {
         match license_tests(manifest_path, &stub, &temp) {
             Ok(()) => println!("PASS  xwi test license"),
+            Err(e) => {
+                eprintln!("xwi: error: {}", e.message);
+                code = e.code;
+            }
+        }
+    }
+
+    if code == 0 {
+        match language_tests(&setup, &temp) {
+            Ok(()) => println!("PASS  xwi test language"),
             Err(e) => {
                 eprintln!("xwi: error: {}", e.message);
                 code = e.code;

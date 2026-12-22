@@ -128,6 +128,7 @@ $neutralExtra = @(
     @{ Name = 'options-192dpi'; Args = @('--screen', '3', '--snapshot-dpi', '192') },
     @{ Name = 'failure-min'; Args = @('--screen', '8', '--snapshot-size', '640x480') },
     @{ Name = 'welcome-high-contrast'; Args = @('--screen', '1', '--snapshot-high-contrast') },
+    @{ Name = 'welcome-de'; Args = @('--screen', '1', '--snapshot-locale', 'de-DE') },
     @{ Name = 'options-reduced-motion'; Args = @('--screen', '3', '--snapshot-reduced-motion') }
 )
 

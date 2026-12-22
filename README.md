@@ -65,7 +65,8 @@ folder and Restart now when a prerequisite requested a reboot) and Failure
 reassurance with Copy error
 details, ARP metadata (`EstimatedSize`, `InstallDate`, optional `url` /
 `help_url`), reverse-order uninstall with Cancel/resume and delayed
-self-delete, system and user locales (English, German), light/dark, high
+self-delete, system and user locales (English, German) with Windows-language
+auto-selection and a Welcome language switch, light/dark, high
 contrast, reduced motion, DPI 100-200% with work-area fit, and sandboxed
 install/uninstall via `--root`.
 

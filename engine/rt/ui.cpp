@@ -157,6 +157,7 @@ struct App {
   Palette pal;
   Theme theme;
   LocaleTable locale;
+  size_t locale_index = 0;
   bool dark = true;
   bool systemDark = false;
   bool hc = false;
@@ -342,11 +343,27 @@ std::wstring format_percent(const std::wstring& pattern, int value) {
   return out;
 }
 
-const std::string* lookup_id(uint32_t id) { return g.plan.lookup_string(id); }
+const std::string* lookup_id(uint32_t id) { return g.locale.lookup(id); }
 
 std::wstring lookup_key(const char* key) {
   const std::string* s = lookup_id(string_id(key));
   return s ? utf8_to_wide(*s) : std::wstring();
+}
+
+void select_locale(size_t index) {
+  if (index >= g.plan.locales.size()) return;
+  g.locale_index = index;
+  g.locale = g.plan.locales[index];
+  if (g.hwnd) InvalidateRect(g.hwnd, nullptr, FALSE);
+}
+
+std::wstring locale_short_label(const std::string& id) {
+  std::wstring wide = utf8_to_wide(id);
+  const size_t dash = wide.find(L'-');
+  const std::wstring tag = dash == std::wstring::npos ? wide : wide.substr(0, dash);
+  std::wstring out;
+  for (wchar_t c : tag) out.push_back(static_cast<wchar_t>(towupper(c)));
+  return out;
 }
 
 std::wstring substitute(std::wstring text) {
@@ -369,6 +386,7 @@ std::wstring optional_key_fallback(uint32_t id) {
       {keys::kShortcutStartMenu, L"Add a Start menu shortcut"},
       {keys::kShortcutDesktop, L"Create a desktop shortcut"},
       {keys::kShortcutStartup, L"Start this app with Windows"},
+      {keys::kCommonLanguage, L"Language"},
   };
   for (const auto& [key, text] : fallbacks) {
     if (id == string_id(key)) return text;
@@ -1701,6 +1719,36 @@ void render_scene() {
   const bool compact_options = s->id == kSceneOptions && !g.uninstall && !in_panel && !g.busy &&
                                optional_shortcut_count > 0 && g.height < 540.0f;
   float y = compact_options ? 52.0f : l.top;
+  // Multi-locale plans offer an unobtrusive language switch on Welcome.
+  if (s->id == kSceneWelcome && !g.uninstall && !g.busy && g.plan.locales.size() > 1 &&
+      l.top > 50.0f) {
+    const std::wstring label =
+        optional_label("common.language", L"Language");
+    const float label_w = text_width(label, g.captionFmt.Get());
+    const float pill_y = l.top - 26.0f;
+    const float pill_h = 20.0f;
+    draw_text(label, g.captionFmt.Get(),
+              D2D1::RectF(l.left, pill_y, l.left + label_w + 6.0f, pill_y + pill_h),
+              g.mutedBrush.Get(), false, true);
+    float px = l.left + label_w + 12.0f;
+    for (size_t i = 0; i < g.plan.locales.size(); ++i) {
+      const std::wstring tag = locale_short_label(g.plan.locales[i].locale_id);
+      const float pw = std::max(38.0f, text_width(tag, g.captionFmt.Get()) + 18.0f);
+      if (px + pw > l.left + l.width) break;
+      const D2D1_RECT_F rect = D2D1::RectF(px, pill_y, px + pw, pill_y + pill_h);
+      const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(rect, pill_h * 0.5f, pill_h * 0.5f);
+      const bool active = i == g.locale_index;
+      g.rt->FillRoundedRectangle(rr, active ? g.accentBrush.Get() : g.surfaceAltBrush.Get());
+      g.rt->DrawRoundedRectangle(rr, g.borderBrush.Get(), active ? 0.0f : 1.0f);
+      draw_text(tag, g.captionFmt.Get(), rect, active ? g.onAccentBrush.Get() : g.textBrush.Get(),
+                true, true);
+      HitTarget hit{rect, 1007, static_cast<uint32_t>(i + 1)};
+      hit.name = L"Language: " + utf8_to_wide(g.plan.locales[i].locale_id) +
+                 (active ? L" (current)" : L"");
+      g.hits.push_back(std::move(hit));
+      px += pw + 6.0f;
+    }
+  }
   // Centered completion / failure scenes get a medallion above the title so
   // the page has a clear focal point instead of a bare heading in empty space.
   if (g.theme.show_medallion && l.centered &&
@@ -3108,6 +3156,8 @@ void activate_target(const HitTarget& target) {
     request_close();
   } else if (target.action == 1001) {
     ShowWindow(g.hwnd, SW_MINIMIZE);
+  } else if (target.action == 1007) {
+    if (target.check_id > 0) select_locale(static_cast<size_t>(target.check_id - 1));
   } else if (target.action != kActionNone) {
     on_action(target.action);
   } else if (target.check_id != 0) {
@@ -3510,7 +3560,7 @@ std::wstring a11y_probe_dump() {
   accessible.AddRef();
   long count = 0;
   accessible.get_accChildCount(&count);
-  std::wstring out;
+  std::wstring out = L"locale=" + utf8_to_wide(g.locale.locale_id) + L"\n";
   for (long i = 1; i <= count; ++i) {
     VARIANT child;
     VariantInit(&child);
@@ -4038,8 +4088,41 @@ int run_ui(HINSTANCE instance, const UiConfig& config) {
     g.data = *config.uninstall_data;
     g.incomplete = !g.data.committed;
   }
+  size_t initial_locale = 0;
+  if (!config.snapshot_locale.empty()) {
+    const std::string forced = lower_ascii(config.snapshot_locale);
+    for (size_t i = 0; i < g.plan.locales.size(); ++i) {
+      if (lower_ascii(g.plan.locales[i].locale_id) == forced) {
+        initial_locale = i;
+        break;
+      }
+    }
+  } else if (g.plan.locales.size() > 1) {
+    // Match the Windows UI language when the plan ships a matching locale.
+    wchar_t ui_name[LOCALE_NAME_MAX_LENGTH]{};
+    if (GetUserDefaultLocaleName(ui_name, LOCALE_NAME_MAX_LENGTH) > 0) {
+      const std::string ui = lower_ascii(wide_to_utf8(ui_name));
+      const std::string primary = ui.substr(0, ui.find('-'));
+      for (size_t i = 0; i < g.plan.locales.size(); ++i) {
+        if (lower_ascii(g.plan.locales[i].locale_id) == ui) {
+          initial_locale = i;
+          break;
+        }
+      }
+      if (initial_locale == 0) {
+        for (size_t i = 0; i < g.plan.locales.size(); ++i) {
+          const std::string loc = lower_ascii(g.plan.locales[i].locale_id);
+          if (loc.rfind(primary + "-", 0) == 0 || loc == primary) {
+            initial_locale = i;
+            break;
+          }
+        }
+      }
+    }
+  }
+  g.locale_index = initial_locale;
   if (!g.plan.locales.empty()) {
-    g.locale = g.plan.locales[0];
+    g.locale = g.plan.locales[initial_locale];
   } else {
     g.locale.locale_id = "en-US";
   }

@@ -315,6 +315,7 @@ constexpr const char* kLicenseRequired = "license.required";
 constexpr const char* kShortcutStartMenu = "shortcut.start_menu";
 constexpr const char* kShortcutDesktop = "shortcut.desktop";
 constexpr const char* kShortcutStartup = "shortcut.startup";
+constexpr const char* kCommonLanguage = "common.language";
 }  // namespace keys
 
 enum : uint16_t {

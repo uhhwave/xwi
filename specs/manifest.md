@@ -293,7 +293,13 @@ failure.open_log         finish.restart
 shortcut.start_menu      shortcut.desktop      shortcut.startup
 license.step             license.title         license.body
 license.accept           license.continue      license.required
+common.language
 ```
+
+When a plan ships more than one locale, the runtime selects the locale matching
+the Windows UI language (exact tag first, then primary language subtag) and
+shows a small **Language** pill switch on the Welcome scene; the chosen language
+applies to every scene. `--snapshot-locale <id>` forces a locale for QA.
 
 The license screen uses those optional keys with English fallbacks; its
 acceptance checkbox is unchecked initially and gates the primary **Accept &
