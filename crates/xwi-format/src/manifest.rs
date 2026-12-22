@@ -21,6 +21,7 @@ pub const MAX_LICENSE_BYTES: usize = 64 * 1024;
 pub const MAX_SHORTCUTS: usize = 16;
 pub const MAX_PREREQUISITES: usize = 16;
 pub const MAX_ASSOCIATIONS: usize = 32;
+pub const MAX_ENVIRONMENT: usize = 16;
 
 const MIB: u64 = 1024 * 1024;
 const GIB: u64 = 1024 * MIB;
@@ -53,6 +54,9 @@ pub struct Manifest {
     /// Optional command run after installation finishes (op 10).
     #[serde(default, skip_serializing_if = "RunAfterSection::is_empty")]
     pub run_after: RunAfterSection,
+    /// User/machine environment variables (op 8).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub environment: Vec<EnvironmentSection>,
     /// Optional license agreement shown on scene 2 before Options.
     #[serde(default, skip_serializing_if = "LicenseSection::is_empty")]
     pub license: LicenseSection,
@@ -142,6 +146,29 @@ impl RunAfterSection {
     pub fn is_empty(&self) -> bool {
         self.command.is_empty() && self.args.is_empty() && !self.prompt
     }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EnvironmentSection {
+    /// Environment variable name, e.g. `PATH` or `ACME_HOME`.
+    pub name: String,
+    /// Value; `${INSTALLDIR}` expands to the resolved install directory.
+    pub value: String,
+    /// `user` (default) or `machine`.
+    #[serde(default)]
+    pub scope: EnvScopeName,
+    /// Append to an existing `PATH` instead of replacing it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub append_path: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum EnvScopeName {
+    #[default]
+    User,
+    Machine,
 }
 
 /// A scene override. Only the fields present here change from the built-in.
@@ -842,6 +869,41 @@ impl Manifest {
             }
             if !printable(&run_after.args) || run_after.args.chars().count() > 2048 {
                 push("run_after.args", "must be at most 2048 printable characters".into());
+            }
+        }
+
+        // [[environment]] — op 8 (journaled registry env values).
+        if self.environment.len() > MAX_ENVIRONMENT {
+            push(
+                "environment",
+                format!("at most {MAX_ENVIRONMENT} entries are allowed"),
+            );
+        }
+        for (i, env) in self.environment.iter().enumerate() {
+            let ek = format!("environment[{i}]");
+            if env.name.is_empty()
+                || env.name.len() > 128
+                || !env.name.bytes().all(|b| {
+                    b.is_ascii_alphanumeric() || b == b'_' || b == b'.' || b == b'-'
+                })
+                || env.name.as_bytes()[0].is_ascii_digit()
+            {
+                push(
+                    &format!("{ek}.name"),
+                    "must be 1..=128 name characters starting with a letter or `_`".into(),
+                );
+            }
+            if env.value.is_empty() || !printable(&env.value) || env.value.chars().count() > 2048 {
+                push(
+                    &format!("{ek}.value"),
+                    "must be 1..=2048 printable characters".into(),
+                );
+            }
+            if env.append_path && !env.name.eq_ignore_ascii_case("PATH") {
+                push(
+                    &format!("{ek}.append_path"),
+                    "only applies when name is `PATH`".into(),
+                );
             }
         }
 

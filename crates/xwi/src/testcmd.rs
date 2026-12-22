@@ -1255,6 +1255,66 @@ fn parity_lite_tests(manifest_path: &Path, stub: &Path, temp: &Path) -> CliResul
             std::thread::sleep(Duration::from_millis(150));
         }
     }
+
+    // 4. Environment variables expand `${INSTALLDIR}` and are journaled.
+    {
+        let exe = build_variant(
+            "env",
+            "[[environment]]\nname = \"XWI_TEST_HOME\"\nvalue = \"${INSTALLDIR}\"\n",
+        )?;
+        let root = temp.join("parity-root-env");
+        let install_log = temp.join("parity-env.log");
+        let out = Command::new(&exe)
+            .args(["/S", "--root"])
+            .arg(&root)
+            .arg(format!("/LOG={}", install_log.display()))
+            .output()
+            .map_err(|e| assert_fail(format!("parity env: launch: {e}")))?;
+        if !out.status.success() {
+            return Err(assert_fail(format!(
+                "parity env: install failed: {}",
+                read_log_preview(&install_log)
+            )));
+        }
+        let key = format!(
+            r"HKCU\Software\xwi-sandbox\{}\0\Environment",
+            crate::devcmd::sandbox_registry_key(&root)
+        );
+        let reg_out = Command::new("reg.exe")
+            .args(["query", &key, "/v", "XWI_TEST_HOME"])
+            .output()
+            .map_err(|e| assert_fail(format!("parity env: reg query: {e}")))?;
+        let reg_text = String::from_utf8_lossy(&reg_out.stdout);
+        let expected = root.join("install");
+        if !reg_out.status.success() || !reg_text.contains(&expected.to_string_lossy().to_string()) {
+            return Err(assert_fail(format!(
+                "parity env: variable not set to install dir: {reg_text}"
+            )));
+        }
+        let uninstaller = root.join("install").join("unins000.exe");
+        let out = Command::new(&uninstaller)
+            .args(["/S", "--root"])
+            .arg(&root)
+            .arg("--no-shell")
+            .output()
+            .map_err(|e| assert_fail(format!("parity env: uninstall: {e}")))?;
+        if !out.status.success() {
+            return Err(assert_fail("parity env: uninstall failed"));
+        }
+        let deadline = Instant::now() + SELF_DELETE_WAIT;
+        let key_gone = || {
+            Command::new("reg.exe")
+                .args(["query", &key])
+                .output()
+                .is_ok_and(|o| !o.status.success())
+        };
+        while !key_gone() {
+            if Instant::now() >= deadline {
+                return Err(assert_fail("parity env: uninstall left registry value behind"));
+            }
+            std::thread::sleep(Duration::from_millis(150));
+        }
+    }
     Ok(())
 }
 

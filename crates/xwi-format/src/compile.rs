@@ -13,12 +13,13 @@ use crate::error::{FormatError, Result};
 use crate::index::{ATTR_HIDDEN, ATTR_READONLY, ATTR_SYSTEM};
 use crate::locale::{check_same_key_sets, load_locale};
 use crate::manifest::{
-    ArchiveModeName, ElementOverride, LocationName, Manifest, ScopeName, normalize_relative,
+    ArchiveModeName, ElementOverride, EnvScopeName, LocationName, Manifest, ScopeName,
+    normalize_relative,
     parse_manifest, parse_slice_size,
 };
 use crate::paths::{collision_key, validate_index_path};
 use crate::plan::{
-    Element, Meta, Op, OpKind, Plan, Scene, Scope, ShortcutLocation, SliceInfo, action, bind,
+    Element, EnvScope, Meta, Op, OpKind, Plan, Scene, Scope, ShortcutLocation, SliceInfo, action, bind,
     element_kind, keys, layout, op_flags, scene_id, string_id, style,
 };
 use crate::theme::load_theme;
@@ -747,6 +748,27 @@ pub fn compile(
                 .collect(),
         }));
     }
+    // Environment variables after files/shortcuts/associations so `${INSTALLDIR}`
+    // points at an installed tree, and before `[run_after]`.
+    for env in &manifest.environment {
+        let scope = match env.scope {
+            EnvScopeName::User => EnvScope::User,
+            EnvScopeName::Machine => EnvScope::Machine,
+        };
+        let flags = if env.append_path {
+            op_flags::APPEND_PATH
+        } else {
+            0
+        };
+        ops.push(Op::with_flags(
+            flags,
+            OpKind::EnvSet {
+                scope,
+                name: env.name.clone(),
+                value: env.value.clone(),
+            },
+        ));
+    }
     if !manifest.run_after.command.is_empty() {
         let (command, args) = split_command(&manifest.run_after.command, &manifest.run_after.args);
         let flags = if manifest.run_after.prompt {
@@ -1369,6 +1391,83 @@ prompt = true
             let decoded = Plan::decode(&compiled.plan.encode()).unwrap().plan;
             assert_eq!(decoded.meta.license_text, "Terms\nof use\n");
             assert_eq!(decoded.scenes, compiled.plan.scenes);
+        }
+    }
+
+    #[test]
+    fn environment_entries_compile_to_op8() {
+        let dir = make_project();
+        let manifest = dir.path().join("xwi.toml");
+        let mut text = std::fs::read_to_string(&manifest).unwrap();
+        text.push_str(
+            r#"
+[[environment]]
+name = "ACME_HOME"
+value = "${INSTALLDIR}"
+
+[[environment]]
+name = "PATH"
+value = "${INSTALLDIR}\\bin"
+scope = "machine"
+append_path = true
+"#,
+        );
+        std::fs::write(&manifest, text).unwrap();
+        let project = load_project(&manifest).unwrap();
+        let payload = scan_payload(&project.payload_dir()).unwrap();
+        let compiled = compile(&project, &payload, true, Vec::new()).unwrap();
+        let env_ops: Vec<_> = compiled
+            .plan
+            .ops
+            .iter()
+            .filter(|op| matches!(op.kind, OpKind::EnvSet { .. }))
+            .collect();
+        assert_eq!(env_ops.len(), 2);
+        assert_eq!(env_ops[0].flags, 0);
+        assert_eq!(
+            env_ops[0].kind,
+            OpKind::EnvSet {
+                scope: EnvScope::User,
+                name: "ACME_HOME".into(),
+                value: "${INSTALLDIR}".into(),
+            }
+        );
+        assert_eq!(env_ops[1].flags, op_flags::APPEND_PATH);
+        assert_eq!(
+            env_ops[1].kind,
+            OpKind::EnvSet {
+                scope: EnvScope::Machine,
+                name: "PATH".into(),
+                value: "${INSTALLDIR}\\bin".into(),
+            }
+        );
+        let decoded = Plan::decode(&compiled.plan.encode()).unwrap().plan;
+        assert_eq!(decoded.ops, compiled.plan.ops);
+    }
+
+    #[test]
+    fn environment_validation_reports_key_paths() {
+        for (snippet, needle) in [
+            (
+                "\n[[environment]]\nname = \"1BAD\"\nvalue = \"x\"\n",
+                "environment[0].name",
+            ),
+            (
+                "\n[[environment]]\nname = \"ACME\"\nvalue = \"\"\n",
+                "environment[0].value",
+            ),
+            (
+                "\n[[environment]]\nname = \"ACME\"\nvalue = \"x\"\nappend_path = true\n",
+                "environment[0].append_path",
+            ),
+        ] {
+            let dir = make_project();
+            let manifest = dir.path().join("xwi.toml");
+            let mut text = std::fs::read_to_string(&manifest).unwrap();
+            text.push_str(snippet);
+            std::fs::write(&manifest, text).unwrap();
+            let err = load_project(&manifest).unwrap_err().to_string();
+            assert!(err.contains(needle), "{snippet}: {err}");
         }
     }
 

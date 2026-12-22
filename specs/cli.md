@@ -95,6 +95,8 @@ fresh sandbox roots under the same temp workspace:
 - runs a license-screen check: a licensed variant of the fixture exposes the
   license checkbox in the accessibility probe with the primary action gated
   until acceptance;
+- extends the parity-lite suite with environment variables: `${INSTALLDIR}`
+  expands in the sandbox registry and uninstall removes the value;
 - runs a parity-lite suite: a Windows build floor above the current build fails
   before creating the install dir, a prerequisite with an unexpected exit code
   fails before any install dir is created, and a file association is registered

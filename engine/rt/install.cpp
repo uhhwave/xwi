@@ -902,9 +902,28 @@ bool do_shortcut(InstallCtx& ctx, const Op& op, std::wstring& err) {
   return true;
 }
 
+// `${INSTALLDIR}` expands to the resolved install directory in command and
+// environment strings; `%VAR%` expansion is delegated to expand_vars.
+std::wstring expand_command(const std::wstring& text, const std::wstring& install_dir) {
+  const std::wstring token = L"${INSTALLDIR}";
+  std::wstring out;
+  out.reserve(text.size());
+  size_t i = 0;
+  while (i < text.size()) {
+    if (text.compare(i, token.size(), token) == 0) {
+      out += install_dir;
+      i += token.size();
+      continue;
+    }
+    out.push_back(text[i++]);
+  }
+  bool missing = false;
+  return expand_vars(out, &missing);
+}
+
 bool do_env_set(InstallCtx& ctx, const Op& op, std::wstring& err) {
   const std::wstring name = utf8_to_wide(op.env_name);
-  std::wstring value = utf8_to_wide(op.env_value);
+  std::wstring value = expand_command(utf8_to_wide(op.env_value), ctx.installDir);
   if (name.empty()) {
     err = L"ENV_SET name must not be empty";
     return false;
@@ -1367,25 +1386,6 @@ void rollback_journal(const UninstallData& data, bool sandbox, const std::wstrin
 // ---------------------------------------------------------------------------
 // Preflight, prerequisites and file associations
 // ---------------------------------------------------------------------------
-
-// `${INSTALLDIR}` expands to the resolved install directory in command
-// strings; `%VAR%` expansion is delegated to expand_vars.
-std::wstring expand_command(const std::wstring& text, const std::wstring& install_dir) {
-  const std::wstring token = L"${INSTALLDIR}";
-  std::wstring out;
-  out.reserve(text.size());
-  size_t i = 0;
-  while (i < text.size()) {
-    if (text.compare(i, token.size(), token) == 0) {
-      out += install_dir;
-      i += token.size();
-      continue;
-    }
-    out.push_back(text[i++]);
-  }
-  bool missing = false;
-  return expand_vars(out, &missing);
-}
 
 uint32_t windows_build_number() {
   using Fn = LONG(WINAPI*)(PRTL_OSVERSIONINFOW);

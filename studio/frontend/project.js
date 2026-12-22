@@ -101,6 +101,7 @@ function parityCards(friendly, m) {
   const license = m.license || {};
   const licenseFile = license.file || '';
   const licenseInline = license.text || '';
+  const envVars = Array.isArray(m.environment) ? m.environment : [];
 
   return `
     <div class="card">
@@ -182,6 +183,34 @@ function parityCards(friendly, m) {
               <textarea id="as-${i}-verbs" class="mono" rows="3" data-mpath="associations.${i}.verbs" data-mkind="verb-map" placeholder="open = &quot;${TOK}\\AcmeStudio.exe&quot; &quot;%1&quot;" spellcheck="false">${esc(verbsText(as.verbs))}</textarea>
               <div class="hint-line">${friendly ? 'One action per line as <span class="mono">verb = command</span>. <span class="mono">%1</span> is the file path.' : 'Lines of <span class="mono">verb=command</span>. <span class="mono">' + TOK + '</span> expands to the install folder.'}</div>
             </div>
+          </div>
+        </div>`).join('')}
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <h2>${friendly ? 'System variables' : 'Environment variables'}</h2>
+          <div class="hint">${friendly ? 'Optionally add a variable or a folder to PATH so your app is easy to find.' : 'ENV_SET ops (8), journaled and restored on uninstall.'}</div>
+        </div>
+        <button type="button" class="btn tiny" data-env-add ${envVars.length >= 16 ? 'disabled' : ''}>${friendly ? 'Add variable' : 'Add variable'}</button>
+      </div>
+      ${envVars.length === 0 ? `<div class="empty-state">${friendly ? '<strong>No variables needed</strong>Most apps do not need to change PATH.' : 'No ENV_SET ops.'}</div>` : envVars.map((ev, i) => `
+        <div class="shortcut-card">
+          <div class="shortcut-head"><strong>Variable ${i + 1}</strong><span class="spacer"></span><button type="button" class="btn tiny danger" data-env-del="${i}" aria-label="Remove environment variable ${i + 1}">Remove</button></div>
+          ${frow({ label: friendly ? 'Name' : 'Variable name', path: `environment.${i}.name`, value: ev.name ?? '', mono: true, placeholder: 'ACME_HOME' })}
+          ${frow({ label: friendly ? 'Value' : 'Value', path: `environment.${i}.value`, value: ev.value ?? '', mono: true, placeholder: TOK + '\\bin', hint: friendly ? 'Use <span class="mono">' + TOK + '</span> to point at your install folder.' : '' })}
+          <div class="expert-only">
+            <div class="field">
+              <label for="env-${i}-scope">Scope</label>
+              <div class="control">
+                <select id="env-${i}-scope" data-mpath="environment.${i}.scope" data-mkind="string">
+                  <option value="user" ${(ev.scope || 'user') === 'user' ? 'selected' : ''}>user</option>
+                  <option value="machine" ${ev.scope === 'machine' ? 'selected' : ''}>machine</option>
+                </select>
+              </div>
+            </div>
+            <label class="toggle"><input type="checkbox" data-mpath="environment.${i}.append_path" data-mkind="bool" ${ev.append_path ? 'checked' : ''}> <span>Append to existing PATH (only for <span class="mono">PATH</span>)</span></label>
           </div>
         </div>`).join('')}
     </div>
@@ -607,6 +636,25 @@ document.addEventListener('click', async (e) => {
     if (Array.isArray(list) && list[idx]) {
       list.splice(idx, 1);
       if (list.length === 0) delete state.data.manifest.associations;
+      markEdited();
+      requestRerender();
+    }
+    return;
+  }
+  if (btn.hasAttribute('data-env-add')) {
+    const m = state.data.manifest;
+    if (!Array.isArray(m.environment)) m.environment = [];
+    m.environment.push({ name: '', value: '', scope: 'user' });
+    markEdited();
+    requestRerender();
+    return;
+  }
+  if (btn.dataset.envDel !== undefined && btn.dataset.envDel !== '') {
+    const list = state.data.manifest.environment;
+    const idx = Number(btn.dataset.envDel);
+    if (Array.isArray(list) && list[idx]) {
+      list.splice(idx, 1);
+      if (list.length === 0) delete state.data.manifest.environment;
       markEdited();
       requestRerender();
     }

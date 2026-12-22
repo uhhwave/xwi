@@ -88,9 +88,9 @@ matching on top of the same theme files - see
 
 **v1.2 Parity-lite** is included: a minimum Windows build preflight
 (`[preflight].min_windows_build`), optional prerequisite commands
-(`[[prerequisites]]`, op 9), file associations (`[[associations]]`, op 7) and a
-run-after-install command (`[run_after]`, op 10), all exposed as plain Studio
-cards on Basics. **v1.3** adds an optional license/EULA screen (`[license]`,
+(`[[prerequisites]]`, op 9), file associations (`[[associations]]`, op 7),
+environment variables (`[[environment]]`, op 8) and a run-after-install command
+(`[run_after]`, op 10), all exposed as plain Studio cards on Basics. **v1.3** adds an optional license/EULA screen (`[license]`,
 scene 2 with scrollable terms and an acceptance check) and Finish-page update
 check-and-link.
 Out of scope for v1:

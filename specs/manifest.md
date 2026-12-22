@@ -70,6 +70,12 @@ command = '"${INSTALLDIR}\\tools\\first-run.exe"'
 args = "--first-run"          # optional; empty = split from command
 prompt = false                # optional, ask before running
 
+[[environment]]               # optional, 0..16 entries (op 8)
+name = "ACME_HOME"            # 1..=128 name chars, not starting with a digit
+value = "${INSTALLDIR}"       # 1..=2048 printable chars
+scope = "user"                # "user" (default) | "machine"
+append_path = false           # only for name = "PATH", appends instead of replacing
+
 [license]                     # optional, adds scene 2 between welcome and options
 file = "LICENSE.txt"          # OR inline `text`, not both; UTF-8, <= 64 KiB
 ```
@@ -119,6 +125,14 @@ file = "LICENSE.txt"          # OR inline `text`, not both; UTF-8, <= 64 KiB
 - `run_after.command`: 1..=1024 printable characters; `args` at most 2048;
   `prompt` asks for confirmation. Emits `RUN_ON_FINISH` (op flag bit 0 when
   prompting). Ignored in silent mode, `/NOLAUNCH`, sandbox and dev previews.
+- `environment[].name`: 1..=128 characters from `[A-Za-z0-9._-]`, starting with
+  a letter or `_`. `value`: 1..=2048 printable characters with `${INSTALLDIR}`
+  expanded to the resolved install folder and `%VAR%` via
+  `GetEnvironmentVariableW`. `scope` is `user` (HKCU `Environment`) or `machine`
+  (HKLM `SYSTEM\...\Environment`). `append_path = true` is allowed only for
+  `PATH` and appends `value` when absent (avoiding duplicates) instead of
+  replacing it. Values are journaled and restored/deleted on rollback and
+  uninstall; `WM_SETTINGCHANGE` is broadcast after a change.
 - `license.file`: safe project-relative path to a UTF-8 plain-text document,
   at most 64 KiB, no control characters other than newlines and tabs; a UTF-8
   BOM and CRLF endings are normalized away. `license.text` is an inline
@@ -143,7 +157,8 @@ an archive index without any other user input:
 
 1. **Meta**: from `[app]` and `[install].dir` / `launch` /
    `icon_resource_id`, plus `[preflight].min_windows_build` (optional meta tag
-   13) and the resolved `[license]` text (optional meta tag 14).
+   13), the resolved `[license]` text (optional meta tag 14) and the total
+   uncompressed payload size (optional meta tag 15).
 2. **Ops**, in order:
    - `PREREQ` for each `[[prerequisites]]` entry, first in the op list; the
      runtime executes them before any machine change.
@@ -155,6 +170,8 @@ an archive index without any other user input:
    - `SHORTCUT` for each `[[shortcuts]]` entry, in manifest order.
    - `ASSOC` for each `[[associations]]` entry, in manifest order (verbs sorted
      by name).
+   - `ENV_SET` for each `[[environment]]` entry, in manifest order (op flag bit
+     0 = append PATH).
    - `RUN_ON_FINISH` for `[run_after]` when `command` is set.
    ARP/uninstall registration is runtime behavior (see `plan-format.md`).
 3. **Scenes**: the built-in v1 scenes below, using the string keys listed.
