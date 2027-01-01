@@ -167,7 +167,17 @@ impl LocaleFile {
 }
 
 /// Parse locale TOML text. `file` is used in error messages.
+/// CRLF and a UTF-8 BOM are normalized so Windows-authored or
+/// `core.autocrlf`-checked-out files parse identically to LF files.
 pub fn parse_locale(text: &str, file: &str) -> Result<LocaleFile> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let normalized;
+    let text = if text.contains('\r') {
+        normalized = text.replace("\r\n", "\n");
+        normalized.as_str()
+    } else {
+        text
+    };
     toml::from_str::<LocaleFile>(text).map_err(|e| toml_error(file, &e))
 }
 
