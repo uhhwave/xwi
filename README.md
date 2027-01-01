@@ -1,5 +1,7 @@
 # xWI
 
+[![License: AGPL-3.0-only](https://img.shields.io/badge/License-AGPL--3.0--only-blue.svg)](LICENSE)
+
 A Windows setup maker: a small native installer runtime with an animated,
 skinnable UI, authored from TOML, with signing and (later) delta updates.
 
@@ -165,3 +167,10 @@ on `windows-latest`.
 
 Studio usage, environment variables and its WebView2 carve-out are documented
 in [`studio/README.md`](studio/README.md).
+
+## License
+
+xWI is licensed under the **GNU Affero General Public License v3.0 only**
+([`LICENSE`](LICENSE)). Rust dependencies are used under their respective
+crate licenses; the vendored zstd decoder subset in `engine/third_party/zstd`
+is BSD-3-Clause (see its `LICENSE` file).

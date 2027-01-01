@@ -1,10 +1,44 @@
+# --- Build output -----------------------------------------------------------
 /target
-/engine/build-win
-/spike-a-result.json
-/dist
-/studio/node_modules
 /studio/src-tauri/target
 /studio/src-tauri/gen
+/studio/node_modules
+/studio/dist
+/engine/build-win
+/engine/build
+/dist
 /artifacts
+/build
+*.o
+*.obj
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.log
+*.tmp
+*.bak
+
+# Prebuilt stub is product, not build output.
+!stubs/stub-x64.exe
+
+# --- Local scratch, research and capture harnesses --------------------------
+# Large third-party reference material and private experiments; never publish.
+/safariresearch/
+/mac-demo/
+/spike-results/*.json
 /dump
 /xwi-dump.txt
+/tmp
+/scratch
+*.bmp
+
+# --- Editor / OS / local config -------------------------------------------
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+.env
+.env.*
+*.local.toml
