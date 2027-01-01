@@ -1,0 +1,16 @@
+# TOML is the writer contract: multiline strings and golden fixtures must keep
+# LF on every platform, otherwise Windows core.autocrlf injects \r and the
+# locale validator rejects it.
+*.toml text eol=lf
+*.rs text eol=lf
+*.cpp text eol=lf
+*.h text eol=lf
+*.ps1 text eol=lf
+
+*.png binary
+*.bmp binary
+*.exe binary
+*.bin binary
+*.dat binary
+*.ico binary
+*.icns binary
