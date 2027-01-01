@@ -13,6 +13,10 @@
 # depend on the host's AppsUseLightTheme setting. Baselines are captured on
 # Windows 11 (26200+) at 100% scale; regenerate with -Update when the runner
 # image's fonts or rendering environment intentionally changes.
+#
+# Options shows two machine-dependent strings (the user's install path and the
+# drive's free-space figure), so those two text bounding boxes are masked from
+# the pixel diff. All surrounding chrome, layout and typography still diff.
 [CmdletBinding()]
 param(
     [switch]$Update,
@@ -30,12 +34,22 @@ try {
 
 Add-Type -TypeDefinition @'
 public static class XwiVisualDiff {
-    public static int Compare(byte[] a, int strideA, byte[] b, int strideB, int width, int height, int threshold) {
+    public static int Compare(byte[] a, int strideA, byte[] b, int strideB, int width, int height, int threshold, int[] mask) {
         int diff = 0;
         for (int y = 0; y < height; y++) {
             int ra = y * strideA;
             int rb = y * strideB;
             for (int x = 0; x < width; x++) {
+                if (mask != null) {
+                    bool skip = false;
+                    for (int i = 0; i + 3 < mask.Length; i += 4) {
+                        if (x >= mask[i] && x < mask[i + 2] && y >= mask[i + 1] && y < mask[i + 3]) {
+                            skip = true;
+                            break;
+                        }
+                    }
+                    if (skip) continue;
+                }
                 int ia = ra + x * 4;
                 int ib = rb + x * 4;
                 int db = System.Math.Abs(a[ia] - b[ib]);
@@ -135,7 +149,15 @@ $neutralExtra = @(
 $failures = 0
 $checked = 0
 
-function Test-Snapshot([string]$preset, [string]$name, [string]$bmpPath) {
+# DIP rectangles covering the variable install-path and free-space lines on
+# Options, so CI passes regardless of the runner's username or free disk space.
+$optionsMask = @(104, 228, 418, 254, 54, 278, 260, 302)
+function Mask-ForCase([string]$name) {
+    if ($name -like '*options*') { return $optionsMask }
+    return @()
+}
+
+function Test-Snapshot([string]$preset, [string]$name, [string]$bmpPath, [int[]]$maskDip = @()) {
     $script:checked++
     $label = "$preset-$name"
     $baseline = Join-Path $baselineDir "$label.png"
@@ -157,8 +179,17 @@ function Test-Snapshot([string]$preset, [string]$name, [string]$bmpPath) {
         $script:failures++
         return
     }
+    # Mask rectangles are authored in 900x560 DIP space; scale to snapshot pixels.
+    $scale = $actual.Width / 900.0
+    $maskPx = New-Object 'System.Collections.Generic.List[int]'
+    for ($i = 0; $i + 3 -lt $maskDip.Count; $i += 4) {
+        $maskPx.Add([int][Math]::Floor($maskDip[$i] * $scale))
+        $maskPx.Add([int][Math]::Floor($maskDip[$i + 1] * $scale))
+        $maskPx.Add([int][Math]::Ceiling($maskDip[$i + 2] * $scale))
+        $maskPx.Add([int][Math]::Ceiling($maskDip[$i + 3] * $scale))
+    }
     $diff = [XwiVisualDiff]::Compare($actual.Bytes, $actual.Stride, $expected.Bytes, $expected.Stride,
-                                     $actual.Width, $actual.Height, 8)
+                                     $actual.Width, $actual.Height, 8, $maskPx.ToArray())
     $total = $actual.Width * $actual.Height
     $allowed = [Math]::Max(1, [int]($total * 0.0005))
     if ($diff -gt $allowed) {
@@ -197,14 +228,14 @@ try {
                 $bmp = Join-Path $work "$preset-$($case.Name).bmp"
                 $snapArgs = @('--snapshot', $bmp, '--snapshot-dark') + $case.Args
                 Invoke-Process $exe $snapArgs "$preset $($case.Name) snapshot"
-                Test-Snapshot $preset $case.Name $bmp
+                Test-Snapshot $preset $case.Name $bmp (Mask-ForCase $case.Name)
             }
             if ($preset -eq 'neutral') {
                 foreach ($case in $neutralExtra) {
                     $bmp = Join-Path $work "$preset-$($case.Name).bmp"
                     $snapArgs = @('--snapshot', $bmp, '--snapshot-dark') + $case.Args
                     Invoke-Process $exe $snapArgs "$preset $($case.Name) snapshot"
-                    Test-Snapshot $preset $case.Name $bmp
+                    Test-Snapshot $preset $case.Name $bmp (Mask-ForCase $case.Name)
                 }
             }
         }
