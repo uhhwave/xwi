@@ -11,6 +11,8 @@ namespace xwi {
 
 struct UiConfig {
   bool uninstall = false;
+  bool repair = false;       // setup launched with --repair: maintenance scene
+  bool maintenance = false;  // uninstaller launched with --repair: maintenance scene
   const Plan* plan = nullptr;
   const Archive* archive = nullptr;
   InstallOptions install;

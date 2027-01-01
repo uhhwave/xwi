@@ -1,0 +1,62 @@
+# Early-2000s Y2K cyber-goth (Shibuya 109 / Fruits / MySpace 1.0):
+# black starfield, dotted rules, 2px white frame with a hard hot-pink offset,
+# hot-pink + cyan accents, Verdana/mono small type — no modern blurs.
+[palette]
+paper = "#07070A"
+surface = "#0D0D12"
+raised = "#161622"
+ink = "#E0E0E0"
+muted = "#A6A6B8"
+line = "#FFFFFF"
+brand = "#FF007F"
+good = "#00FFCC"
+bad = "#FF5C6C"
+on_brand = "#000000"
+
+[color]
+bg = "{palette.paper}"
+surface = "{palette.surface}"
+surface_alt = "{palette.raised}"
+text = "{palette.ink}"
+muted = "{palette.muted}"
+accent = "{palette.brand}"
+border = "{palette.line}"
+success = "{palette.good}"
+danger = "{palette.bad}"
+on_accent = "{palette.on_brand}"
+
+[type]
+display_scale = 1.05
+body_scale = 0.86
+caption_scale = 0.86
+weight_display = 700
+weight_body = 400
+
+[space]
+base = 6.0
+scale = 0.88
+
+[shape]
+control = 0
+card = 0
+
+[motion]
+enter_ms = 110
+exit_ms = 70
+curve = "ease-out"
+spring_stiffness = 220.0
+spring_damping = 32.0
+
+[chrome]
+backdrop = "solid"
+corner = "square"
+
+[layout]
+density = "compact"
+
+[design]
+composition = "editorial"
+material = "cyber"
+type_voice = "mono"
+min_install_ms = 1400
+min_stage_ms = 300

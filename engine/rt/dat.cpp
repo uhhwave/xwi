@@ -340,7 +340,7 @@ bool UninstallData::decode(const uint8_t* data, size_t len, UninstallData& out, 
               err = L"unins000.dat has a malformed override theme token";
               return false;
             }
-            if (tok >= 1 && tok <= 39) result.theme_tokens.emplace_back(tok, std::vector<uint8_t>(vp, vp + vn));
+            if (tok >= 1 && tok <= 40) result.theme_tokens.emplace_back(tok, std::vector<uint8_t>(vp, vp + vn));
           }
         }
         break;

@@ -1,0 +1,61 @@
+# iMac G3 "Bondi Blue" (1999): translucent candy shell, concentric halo,
+# chunky rounded corners and a bouncy gel entrance.
+[palette]
+paper = "#E3F4F8"
+surface = "#F6FCFE"
+raised = "#C8E8F1"
+ink = "#063641"
+muted = "#356A78"
+line = "#8CC8D8"
+brand = "#007B9C"
+good = "#176B45"
+bad = "#B42318"
+on_brand = "#FFFFFF"
+
+[color]
+bg = "{palette.paper}"
+surface = "{palette.surface}"
+surface_alt = "{palette.raised}"
+text = "{palette.ink}"
+muted = "{palette.muted}"
+accent = "{palette.brand}"
+border = "{palette.line}"
+success = "{palette.good}"
+danger = "{palette.bad}"
+on_accent = "{palette.on_brand}"
+
+[type]
+display_scale = 1.1
+body_scale = 1.0
+caption_scale = 1.0
+weight_display = 600
+weight_body = 400
+
+[space]
+base = 10.0
+scale = 1.1
+
+[shape]
+control = 14
+card = 20
+
+[motion]
+enter_ms = 260
+exit_ms = 120
+curve = "spring"
+spring_stiffness = 220.0
+spring_damping = 22.0
+
+[chrome]
+backdrop = "gradient"
+corner = "round"
+
+[layout]
+density = "cozy"
+
+[design]
+composition = "candy-shell"
+material = "candy"
+type_voice = "humanist"
+min_install_ms = 1600
+min_stage_ms = 380

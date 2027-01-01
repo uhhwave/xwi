@@ -151,14 +151,18 @@ fn strip_nulls(value: &mut Value) {
     }
 }
 
+fn numeric_value(v: &Value) -> Option<f64> {
+    v.as_f64().or_else(|| v.as_str().and_then(|s| s.trim().parse::<f64>().ok()))
+}
+
 fn as_float(v: &mut Value) {
-    if let Some(n) = v.as_f64() {
+    if let Some(n) = numeric_value(v) {
         *v = json!(n);
     }
 }
 
 fn as_int(v: &mut Value) {
-    if let Some(n) = v.as_f64() {
+    if let Some(n) = numeric_value(v) {
         *v = json!(n.round() as i64);
     }
 }
@@ -223,6 +227,34 @@ fn normalize_theme(theme: &Value) -> Value {
         }
     }
     floats(root, "branding", &["hero_opacity"]);
+    floats(
+        root,
+        "drag",
+        &[
+            "follow_stiffness",
+            "follow_damping",
+            "lift_scale",
+            "tilt_degrees",
+            "magnet_radius",
+            "magnet_strength",
+            "pulse_amount",
+            "motion_amount",
+        ],
+    );
+    if let Some(d) = root.get_mut("drag").and_then(Value::as_object_mut) {
+        if let Some(v) = d.get_mut("icon_size") {
+            as_int(v);
+        }
+        if let Some(v) = d.get_mut("arrow_style") {
+            // Accept the numeric wire values too (2 = flow, the default).
+            if let Some(n) = v.as_u64() {
+                let names = ["curved", "straight", "flow", "none"];
+                if let Some(name) = names.get(n as usize) {
+                    *v = json!(name);
+                }
+            }
+        }
+    }
     if let Some(l) = root.get_mut("layout").and_then(Value::as_object_mut) {
         if let Some(Value::Array(window)) = l.get_mut("window") {
             for v in window {
@@ -600,6 +632,12 @@ pub struct NewProjectRequest {
     pub start_menu_shortcut: bool,
     #[serde(default)]
     pub desktop_shortcut: bool,
+    /// Installer presentation style: windows (default), pkg or drag.
+    #[serde(default)]
+    pub ui_style: String,
+    /// Optional `[drag]` theme overrides from the wizard (drag style).
+    #[serde(default)]
+    pub drag: Option<Value>,
 }
 
 /// One-click setup recipes shown in the wizard. The frontend applies these
@@ -758,6 +796,29 @@ fn starter_strings() -> Vec<(&'static str, &'static str)> {
             keys::OPTIONS_BEFORE_INSTALL,
             "Nothing changes until you select Install now.",
         ),
+        (keys::PKG_INTRODUCTION, "Introduction"),
+        (keys::PKG_LICENSE, "License"),
+        (keys::PKG_DESTINATION, "Destination"),
+        (keys::PKG_INSTALL_TYPE, "Installation Type"),
+        (keys::PKG_INSTALL, "Install"),
+        (keys::PKG_SUMMARY, "Summary"),
+        (keys::PKG_DESTINATION_TITLE, "Select a destination"),
+        (
+            keys::PKG_DESTINATION_BODY,
+            "Choose where {name} installs. You can change the folder.",
+        ),
+        (keys::PKG_CUSTOMIZE_TITLE, "Customize installation"),
+        (
+            keys::PKG_CUSTOMIZE_BODY,
+            "Choose which parts of {name} to install.",
+        ),
+        (keys::DRAG_TITLE, "Install {name}"),
+        (
+            keys::DRAG_BODY,
+            "Drag the {name} icon onto the folder to install it.",
+        ),
+        (keys::DRAG_HINT, "Drag here to install"),
+        (keys::DRAG_INSTALL, "Install"),
         ("progress.cancel", "Cancel"),
         (
             "progress.cancelling",
@@ -1008,6 +1069,16 @@ fn prepare_project(
         }
     };
     let _ = recipe;
+    let ui_style = match req.ui_style.trim() {
+        "" | "windows" => "windows",
+        "pkg" => "pkg",
+        "drag" => "drag",
+        other => {
+            return Err(format!(
+                "Unknown installer style `{other}` (use windows, pkg or drag)."
+            ));
+        }
+    };
     let accent = req.accent.trim();
     if !accent.is_empty() && !valid_hex_accent(accent) {
         return Err(format!(
@@ -1115,9 +1186,40 @@ fn prepare_project(
     if !shortcuts.is_empty() {
         manifest["shortcuts"] = json!(shortcuts);
     }
+    if ui_style != "windows" {
+        manifest["ui"]["style"] = json!(ui_style);
+    }
     let mut theme = json!({ "preset": preset });
     if !accent.is_empty() {
         theme["color"] = json!({ "accent": accent });
+    }
+    // Optional drag-feel overrides from the wizard (drag style only): the
+    // frontend sends a `drag` object; unknown keys are dropped here and the
+    // writer validates ranges when the scaffold is checked.
+    if ui_style == "drag" {
+        if let Some(drag) = req.drag.as_ref().and_then(Value::as_object) {
+            let mut clean = serde_json::Map::new();
+            for key in [
+                "icon_size",
+                "follow_stiffness",
+                "follow_damping",
+                "lift_scale",
+                "tilt_degrees",
+                "magnet_radius",
+                "magnet_strength",
+                "pulse_amount",
+                "motion_amount",
+                "arrow_style",
+                "show_title",
+            ] {
+                if let Some(v) = drag.get(key) {
+                    clean.insert(key.to_string(), v.clone());
+                }
+            }
+            if !clean.is_empty() {
+                theme["drag"] = Value::Object(clean);
+            }
+        }
     }
     let mut strings = serde_json::Map::new();
     for (key, value) in starter_strings() {
@@ -1273,7 +1375,48 @@ pub struct ThemePresetInfo {
     pub hint: String,
     /// `light` or `dark`: the brightness of the preset's base palette.
     pub brightness: String,
+    pub collection: String,
+    pub composition: String,
+    pub material: String,
+    pub type_voice: String,
     pub colors: PresetColors,
+}
+
+/// Curated design direction metadata (title, hint, collection).
+fn curated_meta(id: &str) -> (&'static str, &'static str, &'static str) {
+    match id {
+        "win11" => ("Windows 11", "Native Mica and clean blue, familiar Windows feel.", "Native"),
+        "quartz" => ("Quartz Light", "Floating card over cool frosted glass.", "Native"),
+        "obsidian" => ("Obsidian", "Dark floating card with an acrylic sheen.", "Native"),
+        "high-ink" => ("High Contrast Ink", "Square black-and-white with a yellow signal accent.", "Native"),
+        "broadsheet" => ("Broadsheet", "Warm newsprint, serif display, editorial hairlines.", "Print"),
+        "linen" => ("Linen", "Soft paper card and botanical green serif.", "Print"),
+        "colophon" => ("Colophon", "Bookish ink rules and deep navy serif.", "Print"),
+        "folio" => ("Folio", "Full-width tinted band, warm paper, amber serif.", "Print"),
+        "cream-ink" => ("Cream & Ink", "Editorial cream with a navy accent and soft card.", "Print"),
+        "fjord" => ("Fjord", "Cool band composition over frosted acrylic.", "Nordic"),
+        "birch" => ("Birch", "Pale warm card with a soft contact shadow.", "Nordic"),
+        "mist" => ("Mist", "Airy editorial layout with Mica translucency.", "Nordic"),
+        "sage" => ("Sage", "Quiet green paper card and generous spacing.", "Nordic"),
+        "slate" => ("Slate", "Calm blue-grey editorial with acrylic finish.", "Nordic"),
+        "noir" => ("Noir", "Square monochrome dark with gold editorial hairlines.", "Studio dark"),
+        "charcoal-gold" => ("Charcoal Gold", "Charcoal floating card with warm gold accents.", "Studio dark"),
+        "midnight-cobalt" => ("Midnight Cobalt", "Deep navy band with bright cobalt glow.", "Studio dark"),
+        "velvet" => ("Velvet", "Plum-dark soft card with serif display.", "Studio dark"),
+        "deep-teal" => ("Deep Teal", "Square ink frame with mint signal accents.", "Studio dark"),
+        "terminal" => ("Terminal", "Monospace green-on-black, square hairlines.", "Character"),
+        "retro-tile" => ("Retro Tile", "Bold terracotta block and compact condensed type.", "Character"),
+        "signal" => ("Signal", "Warm orange band with condensed display type.", "Character"),
+        "plum" => ("Plum", "Soft lavender card with serif personality.", "Character"),
+        "blueprint" => ("Blueprint", "Monospace technical drawing in cobalt ink.", "Character"),
+        "aqua" => ("Aqua", "Sampled Safari 3.2.3 chrome, pinstripes and clear/blue push buttons.", "Y2K"),
+        "luna" => ("Luna", "Windows XP cobalt task pane and glossy pill buttons.", "Y2K"),
+        "bondi" => ("Bondi Blue", "iMac G3 translucent candy shell and chunky corners.", "Y2K"),
+        "chrome-y2k" => ("Chrome Metal", "Brushed-metal band, bevels and condensed type.", "Y2K"),
+        "cyber-y2k" => ("Cyber LCD", "Wireframe grid, scanlines and acid-lime mono readout.", "Y2K"),
+        "millennium" => ("Millennium", "Holographic sticker card with hot-pink gel and bold type.", "Y2K"),
+        _ => ("Custom style", "A custom style stored in your project.", "Custom"),
+    }
 }
 
 /// Gallery metadata, in the same order as `xwi_format::theme::PRESET_NAMES`.
@@ -1340,6 +1483,108 @@ fn preset_meta(id: &str) -> (&'static str, &'static str) {
     }
 }
 
+fn custom_presets_dir() -> Result<PathBuf, String> {
+    let base = std::env::var_os("APPDATA")
+        .or_else(|| std::env::var_os("HOME"))
+        .ok_or("cannot find the user config directory")?;
+    Ok(PathBuf::from(base).join("xwi").join("presets"))
+}
+
+fn safe_preset_slug(name: &str) -> Option<String> {
+    let mut out = String::new();
+    for ch in name.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+        } else if matches!(ch, ' ' | '-' | '_') && !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    let out = out.trim_end_matches('-').to_string();
+    (!out.is_empty() && out.len() <= 48).then_some(out)
+}
+
+fn preset_info_from_text(id: &str, text: &str, title: &str, hint: &str, collection: &str)
+    -> Result<ThemePresetInfo, String> {
+    let theme = xwi_format::theme::parse_theme(text, "theme.toml")
+        .and_then(|t| t.resolve("theme.toml"))
+        .map_err(|e| format!("preset `{id}`: {e}"))?;
+    let c = &theme.colors;
+    let system_accent = c.accent.is_system_accent();
+    let accent = if system_accent { "#0078D4".to_string() } else { rgba_text(c.accent) };
+    let on_accent = if system_accent { "#FFFFFF".to_string() } else { rgba_text(c.on_accent) };
+    let axis_name = |v: u16, names: &[&str]| names.get(v as usize).copied().unwrap_or("auto").to_string();
+    Ok(ThemePresetInfo {
+        id: id.to_string(),
+        title: title.to_string(),
+        hint: hint.to_string(),
+        brightness: if dark_color(c.bg) { "dark" } else { "light" }.to_string(),
+        collection: collection.to_string(),
+        composition: axis_name(theme.design.composition, xwi_format::theme::DesignFile::COMPOSITIONS),
+        material: axis_name(theme.design.material, xwi_format::theme::DesignFile::MATERIALS),
+        type_voice: axis_name(theme.design.type_voice, xwi_format::theme::DesignFile::TYPE_VOICES),
+        colors: PresetColors {
+            bg: rgba_text(c.bg),
+            surface: rgba_text(c.surface),
+            surface_alt: rgba_text(c.surface_alt),
+            text: rgba_text(c.text),
+            muted: rgba_text(c.muted),
+            accent,
+            on_accent,
+            border: rgba_text(c.border),
+            success: rgba_text(c.success),
+            danger: rgba_text(c.danger),
+        },
+    })
+}
+
+/// Saved custom design directions in `%APPDATA%\xwi\presets\`.
+#[tauri::command]
+fn custom_presets() -> Result<Vec<ThemePresetInfo>, String> {
+    let dir = custom_presets_dir()?;
+    if !dir.is_dir() { return Ok(Vec::new()); }
+    let mut out = Vec::new();
+    for entry in fs::read_dir(&dir).map_err(|e| format!("reading custom presets: {e}"))? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("toml") || !path.is_file() { continue; }
+        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+        if safe_preset_slug(stem).as_deref() != Some(stem) { continue; }
+        let text = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        let title = stem.split('-').map(|w| {
+            let mut c = w.chars();
+            c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+        }).collect::<Vec<_>>().join(" ");
+        out.push(preset_info_from_text(stem, &text, &title, "Your saved design direction.", "Mine")?);
+    }
+    out.sort_by(|a, b| a.title.cmp(&b.title));
+    Ok(out)
+}
+
+/// Save the project's current theme as a reusable custom preset.
+#[tauri::command]
+fn save_custom_preset(data: ProjectData, name: String) -> Result<String, String> {
+    validate_in_memory(&data)?;
+    let id = safe_preset_slug(&name)
+        .ok_or("preset name must use letters or digits (1..=48 characters)")?;
+    let text = theme_toml(&data)?;
+    // Ensure the written TOML resolves and passes contrast before saving.
+    preset_info_from_text(&id, &text, &name, "Your saved design direction.", "Mine")?;
+    let dir = custom_presets_dir()?;
+    fs::create_dir_all(&dir).map_err(|e| format!("creating custom presets folder: {e}"))?;
+    fs::write(dir.join(format!("{id}.toml")), text).map_err(|e| e.to_string())?;
+    Ok(id)
+}
+
+#[tauri::command]
+fn delete_custom_preset(id: String) -> Result<(), String> {
+    if safe_preset_slug(&id).as_deref() != Some(id.as_str()) {
+        return Err("invalid preset id".into());
+    }
+    let path = custom_presets_dir()?.join(format!("{id}.toml"));
+    if path.is_file() { fs::remove_file(path).map_err(|e| e.to_string())?; }
+    Ok(())
+}
+
 fn dark_color(c: xwi_format::plan::Rgba) -> bool {
     if c.is_system_accent() {
         return false;
@@ -1380,11 +1625,18 @@ fn theme_presets() -> Result<Vec<ThemePresetInfo>, String> {
             rgba_text(c.on_accent)
         };
         let (title, hint) = preset_meta(id);
+        let curated = curated_meta(id);
+        let collection = if curated.2 == "Custom" { "Classic" } else { curated.2 };
+        let axis_name = |v: u16, names: &[&str]| names.get(v as usize).copied().unwrap_or("auto").to_string();
         out.push(ThemePresetInfo {
             id: (*id).to_string(),
             title: title.to_string(),
             hint: hint.to_string(),
             brightness: if dark_color(c.bg) { "dark" } else { "light" }.to_string(),
+            collection: collection.to_string(),
+            composition: axis_name(theme.design.composition, xwi_format::theme::DesignFile::COMPOSITIONS),
+            material: axis_name(theme.design.material, xwi_format::theme::DesignFile::MATERIALS),
+            type_voice: axis_name(theme.design.type_voice, xwi_format::theme::DesignFile::TYPE_VOICES),
             colors: PresetColors {
                 bg: rgba_text(c.bg),
                 surface: rgba_text(c.surface),
@@ -1543,6 +1795,25 @@ fn theme_summary(data: ProjectData) -> Result<ThemeSummary, String> {
         "components.button_height",
         json!(theme.components.button_height),
     );
+    set("drag.icon_size", json!(theme.drag.icon_size));
+    set("drag.follow_stiffness", json!(theme.drag.follow_stiffness));
+    set("drag.follow_damping", json!(theme.drag.follow_damping));
+    set("drag.lift_scale", json!(theme.drag.lift_scale));
+    set("drag.tilt_degrees", json!(theme.drag.tilt_degrees));
+    set("drag.magnet_radius", json!(theme.drag.magnet_radius));
+    set("drag.magnet_strength", json!(theme.drag.magnet_strength));
+    set("drag.pulse_amount", json!(theme.drag.pulse_amount));
+    set("drag.motion_amount", json!(theme.drag.motion_amount));
+    set(
+        "drag.arrow_style",
+        json!(match theme.drag.arrow_style {
+            0 => "curved",
+            1 => "straight",
+            3 => "none",
+            _ => "flow",
+        }),
+    );
+    set("drag.show_title", json!(theme.drag.show_title));
     Ok(ThemeSummary {
         colors: colors_map(&theme.colors),
         light: theme.light.as_ref().map(colors_map),
@@ -1678,7 +1949,7 @@ fn studio_schema() -> SchemaInfo {
             .iter()
             .map(|k| (*k).to_string())
             .collect(),
-        scene_ids: vec![1, 3, 4, 5, 8],
+        scene_ids: vec![1, 2, 3, 4, 5, 8, 10, 11],
     }
 }
 
@@ -1775,6 +2046,27 @@ fn scene_defaults() -> Value {
                 el("text", Some("failure.body"), None, None, None),
                 el("button", Some("failure.retry"), None, Some("retry"), None),
                 el("button", Some("failure.close"), None, Some("close"), None),
+            ]
+        },
+        "10": {
+            "layout": "rail",
+            "elements": [
+                el("text", Some("pkg.install_type"), None, None, Some("eyebrow")),
+                el("text", Some("pkg.customize.title"), None, None, None),
+                el("text", Some("pkg.customize.body"), None, None, None),
+                el("button", Some("options.back"), None, Some("back"), None),
+                el("button", Some("options.cancel"), None, Some("cancel"), None),
+                el("button", Some("options.install"), None, Some("install"), None),
+            ]
+        },
+        "11": {
+            "layout": "centered",
+            "elements": [
+                el("text", Some("drag.title"), None, None, None),
+                el("text", Some("drag.body"), None, None, None),
+                el("text", Some("options.dir"), Some("install_dir"), None, None),
+                el("button", Some("drag.install"), None, Some("install"), None),
+                el("button", Some("options.cancel"), None, Some("cancel"), None),
             ]
         }
     })
@@ -2159,6 +2451,9 @@ pub fn run() {
             import_branding_image,
             branding_image_data_url,
             theme_presets,
+            custom_presets,
+            save_custom_preset,
+            delete_custom_preset,
             theme_summary,
             run_xwi,
             preview,
@@ -2230,6 +2525,20 @@ mod tests {
 "scope.per_user" = "This user"
 "scope.machine" = "All users"
 "common.version" = "Version {version}"
+"pkg.introduction" = "Introduction"
+"pkg.license" = "License"
+"pkg.destination" = "Destination"
+"pkg.install_type" = "Installation Type"
+"pkg.install" = "Install"
+"pkg.summary" = "Summary"
+"pkg.destination.title" = "Select a destination"
+"pkg.destination.body" = "Choose where {name} installs."
+"pkg.customize.title" = "Customize installation"
+"pkg.customize.body" = "Choose which parts of {name} to install."
+"drag.title" = "Install {name}"
+"drag.body" = "Drag the {name} icon onto the folder to install it."
+"drag.hint" = "Drag here to install"
+"drag.install" = "Install"
 "#;
 
     const MANIFEST: &str = r#"manifest_version = 1
@@ -2573,7 +2882,7 @@ target = "AcmeStudio.exe"
         let schema = studio_schema();
         assert!(schema.required_keys.iter().any(|k| k == "welcome.continue"));
         assert!(!schema.required_keys.iter().any(|k| k == "welcome.install"));
-        assert_eq!(schema.scene_ids, vec![1, 3, 4, 5, 8]);
+        assert_eq!(schema.scene_ids, vec![1, 2, 3, 4, 5, 8, 10, 11]);
     }
 
     fn new_project_request(parent: &Path, app_name: &str) -> NewProjectRequest {
@@ -2593,7 +2902,31 @@ target = "AcmeStudio.exe"
             recipe: "standard".to_string(),
             start_menu_shortcut: true,
             desktop_shortcut: true,
+            ui_style: String::new(),
+            drag: None,
         }
+    }
+
+    #[test]
+    fn normalize_drag_tokens_and_scene_defaults_cover_mac_styles() {
+        let mut theme = json!({
+            "preset": "neutral",
+            "drag": {
+                "icon_size": "140",
+                "motion_amount": "1.5",
+                "arrow_style": 3
+            }
+        });
+        let theme = normalize_theme(&theme);
+        assert_eq!(theme["drag"]["icon_size"], json!(140));
+        assert_eq!(theme["drag"]["motion_amount"], json!(1.5));
+        assert_eq!(theme["drag"]["arrow_style"], json!("none"));
+
+        let defaults = scene_defaults();
+        assert_eq!(defaults["10"]["layout"], json!("rail"));
+        assert_eq!(defaults["11"]["layout"], json!("centered"));
+        assert!(defaults["10"]["elements"].as_array().unwrap().len() >= 6);
+        assert!(defaults["11"]["elements"].as_array().unwrap().len() >= 5);
     }
 
     #[test]

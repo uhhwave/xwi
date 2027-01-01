@@ -114,6 +114,29 @@ fn locale_strings() -> Vec<(&'static str, &'static str)> {
             keys::OPTIONS_BEFORE_INSTALL,
             "Nothing changes until you select Install now.",
         ),
+        (keys::PKG_INTRODUCTION, "Introduction"),
+        (keys::PKG_LICENSE, "License"),
+        (keys::PKG_DESTINATION, "Destination"),
+        (keys::PKG_INSTALL_TYPE, "Installation Type"),
+        (keys::PKG_INSTALL, "Install"),
+        (keys::PKG_SUMMARY, "Summary"),
+        (keys::PKG_DESTINATION_TITLE, "Select a destination"),
+        (
+            keys::PKG_DESTINATION_BODY,
+            "Choose where {name} installs. You can change the folder.",
+        ),
+        (keys::PKG_CUSTOMIZE_TITLE, "Customize installation"),
+        (
+            keys::PKG_CUSTOMIZE_BODY,
+            "Choose which parts of {name} to install.",
+        ),
+        (keys::DRAG_TITLE, "Install {name}"),
+        (
+            keys::DRAG_BODY,
+            "Drag the {name} icon onto the folder to install it.",
+        ),
+        (keys::DRAG_HINT, "Drag here to install"),
+        (keys::DRAG_INSTALL, "Install"),
         // Optional runtime strings (English fallbacks exist in the engine, so
         // older or minimal locales stay valid). Listed here so new projects
         // can localize the built-in progress/uninstall/finish/failure copy.

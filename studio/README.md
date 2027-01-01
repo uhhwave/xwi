@@ -65,12 +65,18 @@ that scaffolds a complete, valid project and opens it in Studio:
   file (auto-detects the `<name>.exe` or the only top-level `.exe`), install
   scope (`Just me` per-user, no admin prompt, or `Everyone on this PC`), install
   folder (defaults to `${LOCALAPPDATA}\Programs\<name>` or
-  `${PROGRAMFILES}\<name>`), Start menu / Desktop shortcut toggles.
-- **Pick a look** - the full style gallery (all 13 built-in presets, six
+  `${PROGRAMFILES}\<name>`), Start menu / Desktop shortcut toggles, and
+  **Installation style** (`Step-by-step` / `Drag to install` / `Classic
+  wizard`) with optional drag-feel overrides (icon size, motion amount, arrow
+  style, big title).
+- **Pick a look** - the full style gallery (43 curated design directions in
+  six collections — Native, Print, Nordic, Studio dark, Character, Y2K — plus any
+  presets you saved under Mine, six
   favorites shown first with **Show all styles**), each card a miniature of the
   real installer look. Beside it, a **Live preview** renders your actual draft
   through the real stub (`preview_wizard`, nothing written to your chosen
-  folder) with Welcome / Options / Finish scene toggles. An accent color picker
+  folder) with style-aware scene toggles (Welcome / Options / Finish for
+  classic, plus Customize for step-by-step, or the drag poster). An accent color picker
   and **Use style default** sit under the gallery.
 - **Create** - save location (prefilled with Documents, editable or browsable)
   and project folder name, with a plain-language summary of everything that
@@ -104,8 +110,11 @@ swatches in the sidebar switch between four Studio themes — `Midnight`,
   shown as a real scene 2 preview), **Before installing** (minimum Windows build + prerequisite
   commands), **File types** (associations with `verb = command` lines),
   **System variables** (environment variables and PATH append) and
-  **After installing** (run-after command with optional prompt), plus archive
-  mode/slice size and signing profile. Payload/icon pickers are native
+  **After installing** (run-after command with optional prompt), **How setup
+  looks** (presentation style switcher, `[ui] drag_window` for drag style),
+  and **Optional parts** / **Components** (`[[components]]` file groups behind
+  Customize toggles in pkg style), plus archive mode/slice size and signing
+  profile. Payload/icon pickers are native
   folder/file dialogs; paths are stored project-relative. Command fields accept
   `${INSTALLDIR}` for the resolved install folder.
   Friendly mode keeps name, publisher, install scope/folder, app files and
@@ -113,10 +122,18 @@ swatches in the sidebar switch between four Studio themes — `Midnight`,
   quick tiles into the other tabs, and auto-derives the hidden App ID from the
   app name (`com.example.<slug>`); Expert adds raw keys, app ID, archive
   mode/slice size, signing profile, icon resource id and output name.
-- **Look & feel (Appearance)** - full theme surface: the style gallery
-  (all 13 presets grouped into Light styles and Dark styles, resolved with the
-  real theme engine via the `theme_presets` command, so palette swatches and
-  miniature thumbnails cannot drift from what the runtime draws), semantic
+- **Look & feel (Appearance)** - full theme surface: a **Design your look**
+  card mixing composition (`editorial`, `floating-card`, `band`, `luna-rail`, `aqua-sheet`, `candy-shell`), material
+  (`mica`, `paper`, `frosted`, `ink`, `soft-card`, `flat`, `aqua`, `luna`, `candy`,
+  `chrome`, `cyber`, `sticker`), type voice
+  (`system-ui`, `editorial-serif`, `mono`, `condensed`, `humanist`) and
+  readable install pacing (`min_install_ms`, default 1400 ms), plus a
+  taste-constrained **Surprise me** and **Save this look as my preset**
+  (`%APPDATA%\xwi\presets\`), the collection/brightness filtered style gallery
+  (43 directions grouped into Light and Dark styles, resolved with the
+  real theme engine via the `theme_presets` / `custom_presets` commands, so
+  palette swatches and miniature thumbnails cannot drift from what the
+  runtime draws), semantic
   colors with pickers and `{palette.name}` / `system` tokens, named palette,
   light/dark variant overrides, typography, spacing, shape, motion (including
   `hover_ms`, `press_ms`, `stagger_ms`, `progress_ms` and `progress_curve`,
@@ -133,11 +150,13 @@ swatches in the sidebar switch between four Studio themes — `Midnight`,
   preview; monochrome logos get a plain-language notice instead. A slider and
   numeric field control `hero_opacity`. Effective values come from the real
   resolver; overridden fields are marked and can be reset to the preset
-  default. Friendly mode shows visual preset cards, the four main colors,
+  default. The **Drag feel** card exposes every `[drag]` token once the
+  project uses drag style. Friendly mode shows visual preset cards, the four main colors,
   branding and the finishing-touch toggles; Expert adds the full token matrix. A sticky **Live preview** card captures the selected scene
-  (1, 3, 4, 5, 8) at 96/120/144/192 DPI from the real stub with the in-memory
+  of the active style (windows 1/3/4/5/8, pkg 1/3/10/4/5/8, drag 11/4/5/8,
+  plus 2 with a license) at 96/120/144/192 DPI from the real stub with the in-memory
   theme and staged branding images. Preview failures show inline in the card
-  with a **Try again** button. **QA sheet** renders all five scenes at the
+  with a **Try again** button. **QA sheet** renders every plan scene at the
   current DPI into one PNG contact sheet in a wide dialog, with **Save PNG...**
   to write it to disk (`contact_sheet` / `save_contact_sheet` backend commands).
 - **Text (Strings)** - locale files under `ui.locales`, add/remove locales

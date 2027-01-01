@@ -11,8 +11,6 @@ use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
-
 use crate::ProjectData;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -329,7 +327,17 @@ fn capture_frames(
     let stub = stub_path()
         .ok_or("stub-x64.exe not found (build it with scripts/build-stub.ps1 or set XWI_STUB)")?;
 
-    let theme_width = loaded.theme.layout.window_width;
+    // Use the COMPILED theme width: drag style shrinks the preset default to
+    // 640x480 (or [ui] drag_window), so cropping from `loaded.theme` would
+    // leave caption residue or clip content.
+    let theme_width = compiled.plan.theme.layout.window_width;
+    // An empty list means "every scene in the compiled plan", which keeps
+    // the QA contact sheet in sync with pkg/drag/license scene order.
+    let screens: Vec<u16> = if screens.is_empty() {
+        compiled.plan.scenes.iter().map(|s| s.id).collect()
+    } else {
+        screens.to_vec()
+    };
     let mut frames = Vec::with_capacity(screens.len());
     for (index, &screen) in screens.iter().enumerate() {
         let log = temp.path().join(format!("rt-{index}.log"));
@@ -354,8 +362,8 @@ pub fn capture_preview(
     Ok(base64::engine::general_purpose::STANDARD.encode(png))
 }
 
-/// The five built-in installer scenes in their natural QA order.
-pub const CONTACT_SCREENS: [u16; 5] = [1, 3, 4, 5, 8];
+/// Contact-sheet scenes come from the compiled plan (windows, pkg or drag
+/// order, including scene 2 when `[license]` is set).
 
 /// Composes rendered frames into a single 3-column contact sheet (dark
 /// padding, empty cells left as background) and encodes it as PNG.
@@ -396,16 +404,7 @@ fn compose_contact_sheet(frames: &[Frame]) -> Result<Vec<u8>, String> {
 }
 
 pub fn capture_contact_sheet(data: &ProjectData, dpi: Option<u32>) -> Result<Vec<u8>, String> {
-    let mut screens = CONTACT_SCREENS.to_vec();
-    if data
-        .manifest
-        .get("license")
-        .and_then(Value::as_object)
-        .is_some_and(|m| !m.is_empty())
-    {
-        screens.insert(1, 2);
-    }
-    let captured = capture_frames(data, &screens, dpi)?;
+    let captured = capture_frames(data, &[], dpi)?;
     let _ = captured.theme_width;
     compose_contact_sheet(&captured.frames)
 }

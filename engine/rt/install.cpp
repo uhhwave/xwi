@@ -10,6 +10,7 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <cwchar>
 #include <unordered_map>
@@ -705,6 +706,12 @@ bool do_create_dir(InstallCtx& ctx, const Op& op, std::wstring& err) {
 }
 
 bool do_write_file(InstallCtx& ctx, const Op& op, std::wstring& err) {
+  if (op.option_id != 0) {
+    const bool enabled = ctx.opts.option_enabled
+                             ? ctx.opts.option_enabled(op.option_id)
+                             : (op.flags & kOpFlagComponentDefaultOn) != 0;
+    if (!enabled) return true;  // component toggled off (Customize, or default_on = false)
+  }
   const std::wstring full = join_install_path(ctx.installDir, op.path);
   const std::wstring parent = parent_of(full);
   if (!ensure_directory(ctx, parent, err, true)) return false;
@@ -719,12 +726,34 @@ bool do_write_file(InstallCtx& ctx, const Op& op, std::wstring& err) {
 
 bool do_delete_file(InstallCtx& ctx, const Op& op, std::wstring& err) {
   const std::wstring full = join_install_path(ctx.installDir, op.path);
-  if (GetFileAttributesW(full.c_str()) == INVALID_FILE_ATTRIBUTES) {
+  const DWORD attrs = GetFileAttributesW(full.c_str());
+  if (attrs == INVALID_FILE_ATTRIBUTES) {
     if (op.flags & kOpFlagAllowMissing) return true;
     err = format(L"cannot delete missing file `%s`", full.c_str());
     return false;
   }
-  if (!delete_file_force(full)) {
+  if (attrs & FILE_ATTRIBUTE_DIRECTORY) {
+    err = format(L"cannot delete directory `%s` with a file-delete op", full.c_str());
+    return false;
+  }
+  if (attrs & FILE_ATTRIBUTE_REPARSE_POINT) {
+    err = format(L"refusing to delete reparse point `%s`", full.c_str());
+    return false;
+  }
+  // Write-ahead: journal a restore entry and rename the target aside before
+  // deleting, so a later failure (or abrupt exit) rolls the file back into
+  // place instead of losing it. The rename itself performs the deletion;
+  // committed cleanup removes the backup and drops the restore entry.
+  const std::wstring backup = full + L".xwi-bak-" + std::to_wstring(GetCurrentProcessId());
+  if (!ctx.journal(JournalEntry::restore(wide_to_utf8(full), wide_to_utf8(backup)), err)) {
+    return false;
+  }
+  clear_readonly(full);
+  // A stale backup from an earlier op in this run (same pid suffix) must not
+  // block the rename; the newest pre-delete bytes are the ones rollback needs.
+  clear_readonly(backup);
+  DeleteFileW(backup.c_str());
+  if (!MoveFileExW(full.c_str(), backup.c_str(), MOVEFILE_WRITE_THROUGH)) {
     err = file_error(L"deleting", full, GetLastError());
     return false;
   }
@@ -1046,8 +1075,9 @@ bool register_arp(InstallCtx& ctx, std::wstring& err) {
   GetLocalTime(&now);
   const std::wstring install_date = format(L"%04u%02u%02u", now.wYear, now.wMonth, now.wDay);
   if (!set_str(L"InstallDate", install_date)) return false;
-  if (!reg_set_journaled(ctx, hive, key, L"NoModify", REG_DWORD, dword_bytes(1), err)) return false;
-  if (!reg_set_journaled(ctx, hive, key, L"NoRepair", REG_DWORD, dword_bytes(1), err)) return false;
+  // Modify opens the uninstaller's maintenance scene (scene 6), from which
+  // repair delegates back to a Setup program carrying the archive.
+  if (!set_str(L"ModifyPath", L"\"" + unins + L"\" --repair")) return false;
   // Ensure the key is created even when every string value is empty.
   return true;
 }
@@ -1550,6 +1580,20 @@ bool read_arp_install(const Plan& plan, const InstallOptions& options, std::wstr
 // Install
 // ---------------------------------------------------------------------------
 
+// Readable progress pacing. Waits before a stage boundary so short payloads
+// do not flash Preparing -> Extracting -> Finishing in under a second, while
+// polling cancellation every 20 ms: the user can still abort before commit.
+// Silent installs never pace.
+void pace_until(const InstallCtx& ctx, std::chrono::steady_clock::time_point start, int min_ms) {
+  using namespace std::chrono;
+  if (min_ms <= 0 || ctx.cancelled()) return;
+  for (;;) {
+    const auto elapsed = duration_cast<milliseconds>(steady_clock::now() - start).count();
+    if (elapsed >= min_ms) break;
+    Sleep(static_cast<DWORD>((std::min)(20LL, static_cast<long long>(min_ms - elapsed))));
+  }
+}
+
 InstallResult run_install(const Plan& plan, const Archive* archive, const InstallOptions& options_in,
                           const Progress& progress) {
   InstallResult result;
@@ -1644,7 +1688,11 @@ InstallResult run_install(const Plan& plan, const Archive* archive, const Instal
     return result;
   }
 
+  const auto pacing_start = std::chrono::steady_clock::now();
+  const int stage_ms = options.silent ? 0 : static_cast<int>(plan.theme.effective_min_stage_ms());
+  const int total_ms = options.silent ? 0 : static_cast<int>(plan.theme.effective_min_install_ms());
   report(progress, 1, 0.0f);
+  pace_until(ctx, pacing_start, stage_ms);
   if (ctx.cancelled()) {
     result.cancelled = true;
     result.exitCode = 1602;
@@ -1713,7 +1761,7 @@ InstallResult run_install(const Plan& plan, const Archive* archive, const Instal
     const std::wstring name = utf8_to_wide(plan.meta.name);
     ctx.data.window_title = wide_to_utf8(german ? name + L" deinstallieren" : L"Uninstall " + name);
   }
-  for (uint16_t tag = 1; tag <= 39; ++tag) {
+  for (uint16_t tag = 1; tag <= 40; ++tag) {
     ctx.data.theme_tokens.emplace_back(tag, plan.theme.token_value(tag));
   }
   ctx.data.scope = ctx.scope;
@@ -1784,6 +1832,8 @@ InstallResult run_install(const Plan& plan, const Archive* archive, const Instal
   };
   for (const Op& op : plan.ops) ctx.totalWork += weight_of(op);
   if (ctx.totalWork == 0) ctx.totalWork = 1;
+  const auto extract_start = std::chrono::steady_clock::now();
+  pace_until(ctx, extract_start, stage_ms);
   bool failed = false;
   for (const Op& op : plan.ops) {
     if (ctx.cancelled()) {
@@ -1833,8 +1883,14 @@ InstallResult run_install(const Plan& plan, const Archive* archive, const Instal
       err = L"cancelled";
       failed = true;
     } else {
+      const auto finish_start = std::chrono::steady_clock::now();
       report(progress, 3, 0.0f);
-      if (!register_arp(ctx, err)) {
+      pace_until(ctx, finish_start, stage_ms);
+      if (ctx.cancelled()) {
+        result.cancelled = true;
+        err = L"cancelled";
+        failed = true;
+      } else if (!register_arp(ctx, err)) {
         failed = true;
       } else {
         // Upgrades: everything applied, so drop backup copies and their
@@ -1853,11 +1909,21 @@ InstallResult run_install(const Plan& plan, const Archive* archive, const Instal
           ctx.data.journal.swap(kept);
         }
         report(progress, 3, 1.0f);
-        ctx.data.committed = true;
-        if (!ctx.write_dat(err)) failed = true;
+        // Hold the final progress frame long enough to read before commit;
+        // cancellation here still rolls back because committed is false.
+        pace_until(ctx, pacing_start, total_ms);
+        if (ctx.cancelled()) {
+          result.cancelled = true;
+          err = L"cancelled";
+          failed = true;
+        } else {
+          ctx.data.committed = true;
+          if (!ctx.write_dat(err)) failed = true;
+        }
       }
     }
   }
+  pace_until(ctx, extract_start, stage_ms);
 
   if (failed) {
     result.message = err.empty() ? (result.cancelled ? L"cancelled" : L"install failed") : err;
@@ -1875,6 +1941,321 @@ InstallResult run_install(const Plan& plan, const Archive* archive, const Instal
   result.ok = true;
   result.exitCode = 0;
   result.message.clear();
+  return result;
+}
+
+// ---------------------------------------------------------------------------
+// Repair
+// ---------------------------------------------------------------------------
+
+namespace {
+
+bool repair_read_file(const std::wstring& path, std::vector<uint8_t>& out, std::wstring& err) {
+  HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                         OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (h == INVALID_HANDLE_VALUE) {
+    err = format(L"cannot open `%s` (error %lu)", path.c_str(), GetLastError());
+    return false;
+  }
+  LARGE_INTEGER size{};
+  if (!GetFileSizeEx(h, &size) || size.QuadPart < 0 || size.QuadPart > 256ll * 1024 * 1024) {
+    CloseHandle(h);
+    err = format(L"`%s` is too large to be an uninstall journal", path.c_str());
+    return false;
+  }
+  out.resize(static_cast<size_t>(size.QuadPart));
+  size_t done = 0;
+  while (done < out.size()) {
+    DWORD got = 0;
+    const DWORD chunk = static_cast<DWORD>(std::min<size_t>(out.size() - done, 1u << 20));
+    if (!ReadFile(h, out.data() + done, chunk, &got, nullptr) || got == 0) {
+      CloseHandle(h);
+      err = format(L"cannot read `%s`", path.c_str());
+      return false;
+    }
+    done += got;
+  }
+  CloseHandle(h);
+  return true;
+}
+
+bool repair_file_hash(const std::wstring& path, std::array<uint8_t, 32>& digest, uint64_t& size) {
+  HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                         OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (h == INVALID_HANDLE_VALUE) return false;
+  Blake3 hasher;
+  size = 0;
+  uint8_t buf[64 * 1024];
+  for (;;) {
+    DWORD got = 0;
+    if (!ReadFile(h, buf, sizeof(buf), &got, nullptr)) {
+      CloseHandle(h);
+      return false;
+    }
+    if (got == 0) break;
+    hasher.update(buf, got);
+    size += got;
+  }
+  CloseHandle(h);
+  digest = hasher.finalize();
+  return true;
+}
+
+std::wstring repair_norm_seps(std::wstring p) {
+  for (wchar_t& c : p) {
+    if (c == L'/') c = L'\\';
+  }
+  return p;
+}
+
+}  // namespace
+
+InstallResult repair_install(const Plan& plan, const Archive* archive, const InstallOptions& options,
+                             const Progress& progress) {
+  InstallResult result;
+  result.exitCode = 1603;
+  std::wstring err;
+  bool dir_ok = false;
+  const std::wstring install_dir = resolve_install_dir(plan, options, dir_ok, err);
+  if (!dir_ok) {
+    result.message = err;
+    return result;
+  }
+  result.installDir = install_dir;
+  if (!plan.meta.launch.empty()) {
+    result.launchPath = join_install_path(install_dir, plan.meta.launch);
+  }
+
+  const std::wstring dat_path = join_abs(install_dir, L"unins000.dat");
+  std::vector<uint8_t> dat_bytes;
+  UninstallData data;
+  if (!repair_read_file(dat_path, dat_bytes, err) ||
+      !UninstallData::decode(dat_bytes.data(), dat_bytes.size(), data, err)) {
+    result.message = err.empty() ? L"Cannot read the existing uninstall journal" : err;
+    return result;
+  }
+  if (!data.committed) {
+    result.message =
+        L"The previous installation did not finish. Uninstall it or run Setup again instead of repairing.";
+    return result;
+  }
+  if (_wcsicmp(utf8_to_wide(data.display_name).c_str(), utf8_to_wide(plan.meta.name).c_str()) != 0) {
+    result.message = format(L"This Setup is for `%hs`, not the installed `%hs`.",
+                             plan.meta.name.c_str(), data.display_name.c_str());
+    return result;
+  }
+
+  // Map journal-relative paths to their WRITE_FILE ops.
+  std::unordered_map<std::string, const Op*> write_by_path;
+  for (const Op& op : plan.ops) {
+    if (op.code == kOpWriteFile) write_by_path.emplace(lower_ascii(op.path), &op);
+  }
+  const std::wstring dir_norm = repair_norm_seps(lower_wide(install_dir));
+
+  InstallCtx ctx;
+  ctx.plan = &plan;
+  ctx.archive = archive;
+  ctx.opts = options;
+  ctx.scope = resolve_scope(plan, options);
+  ctx.data = data;
+  ctx.installDir = install_dir;
+  ctx.datPath = dat_path;
+  ctx.datReady = true;
+  ctx.progress = progress;
+
+  // Verify pass: collect the files that are missing or no longer match.
+  std::vector<const Op*> to_restore;
+  std::vector<std::wstring> to_restore_paths;
+  const std::string dir8 = wide_to_utf8(install_dir);
+  size_t checked = 0;
+  size_t verified = 0;
+  report(progress, 1, 0.0f);
+  for (const JournalEntry& e : data.journal) {
+    if (e.kind != kJournalFile) continue;
+    ++checked;
+    if (checked > 0) {
+      report(progress, 2, static_cast<float>(checked) /
+                              static_cast<float>(std::max<size_t>(data.journal.size(), 1)));
+    }
+    if (is_cancelled(progress)) {
+      result.cancelled = true;
+      result.exitCode = 1602;
+      result.message = L"Repair cancelled";
+      return result;
+    }
+    const std::wstring full = utf8_to_wide(e.path);
+    const std::wstring full_norm = repair_norm_seps(lower_wide(full));
+    if (full_norm.size() <= dir_norm.size() ||
+        full_norm.compare(0, dir_norm.size(), dir_norm) != 0 ||
+        (dir_norm.back() != L'\\' && full_norm[dir_norm.size()] != L'\\')) {
+      log_line(L"repair: skipping journal path outside the install folder: " + full);
+      continue;
+    }
+    std::string rel = wide_to_utf8(repair_norm_seps(full).substr(install_dir.size() + 1));
+    for (char& c : rel) {
+      if (c == '\\') c = '/';
+    }
+    const auto it = write_by_path.find(lower_ascii(rel));
+    if (it == write_by_path.end()) {
+      log_line(L"repair: no WRITE_FILE op for journal path " + full);
+      continue;
+    }
+    const Op* op = it->second;
+    if (op->option_id != 0) {
+      const bool enabled = options.option_enabled
+                               ? options.option_enabled(op->option_id)
+                               : (op->flags & kOpFlagComponentDefaultOn) != 0;
+      if (!enabled) continue;  // component the user did not install: nothing to repair
+    }
+    std::array<uint8_t, 32> want{};
+    uint64_t want_size = 0;
+    bool have_want = false;
+    if (archive) {
+      const ArchiveEntry* entry = archive->entry(op->file_id);
+      if (entry) {
+        want = entry->hash;
+        want_size = entry->size;
+        have_want = true;
+      }
+    } else {
+      // Dev preview: the payload mirror is the reference copy.
+      const std::wstring source = join_abs(options.payloadRoot, utf8_to_wide(op->path));
+      have_want = repair_file_hash(source, want, want_size);
+    }
+    if (!have_want) {
+      log_line(L"repair: cannot verify " + full + L" (no archive entry)");
+      continue;
+    }
+    std::array<uint8_t, 32> got{};
+    uint64_t got_size = 0;
+    if (repair_file_hash(full, got, got_size) && got_size == want_size && got == want) {
+      ++verified;
+      continue;
+    }
+    if (std::find(to_restore.begin(), to_restore.end(), op) == to_restore.end()) {
+      to_restore.push_back(op);
+      to_restore_paths.push_back(full);
+    }
+  }
+  (void)dir8;
+
+  // Shortcuts: recreate any that are missing.
+  std::vector<const Op*> shortcuts_to_restore;
+  std::vector<std::wstring> shortcut_paths;
+  for (const Op& op : plan.ops) {
+    if (op.code != kOpShortcut) continue;
+    if (op.option_id != 0 && options.option_enabled && !options.option_enabled(op.option_id)) continue;
+    std::wstring dir;
+    std::wstring serr;
+    // resolve_shortcut_dir creates sandbox folders as needed; that is fine.
+    InstallCtx probe = ctx;
+    probe.data.journal.clear();
+    probe.datReady = false;
+    if (!resolve_shortcut_dir(probe, op.location, dir, serr)) continue;
+    const std::wstring full = join_abs(dir, utf8_to_wide(op.name + ".lnk"));
+    if (GetFileAttributesW(full.c_str()) == INVALID_FILE_ATTRIBUTES) {
+      shortcuts_to_restore.push_back(&op);
+      shortcut_paths.push_back(full);
+    }
+  }
+
+  if (to_restore.empty() && shortcuts_to_restore.empty()) {
+    report(progress, 3, 1.0f);
+    result.ok = true;
+    result.exitCode = 0;
+    result.message =
+        format(L"Repair complete: %zu file(s) verified, nothing to restore.", verified);
+    log_line(L"repair: " + result.message);
+    return result;
+  }
+
+  // Drop the journal entries being replaced so the fresh ones written by the
+  // ops below do not duplicate them, then re-apply. datReady is set, so every
+  // journal() call persists the dat incrementally (crash-safe between ops).
+  const auto drop_entries = [&](const std::vector<std::wstring>& paths, uint16_t kind) {
+    std::vector<std::string> keys;
+    for (const std::wstring& p : paths) keys.push_back(wide_to_utf8(lower_wide(repair_norm_seps(p))));
+    std::vector<JournalEntry> kept;
+    kept.reserve(ctx.data.journal.size());
+    for (const JournalEntry& e : ctx.data.journal) {
+      bool drop = false;
+      if (e.kind == kind) {
+        const std::string key = wide_to_utf8(lower_wide(repair_norm_seps(utf8_to_wide(e.path))));
+        drop = std::find(keys.begin(), keys.end(), key) != keys.end();
+      }
+      if (!drop) kept.push_back(e);
+    }
+    ctx.data.journal = std::move(kept);
+  };
+  drop_entries(to_restore_paths, kJournalFile);
+  drop_entries(shortcut_paths, kJournalShortcut);
+
+  size_t restored = 0;
+  for (const Op* op : to_restore) {
+    if (is_cancelled(progress)) {
+      result.cancelled = true;
+      result.exitCode = 1602;
+      result.message = L"Repair cancelled";
+      return result;
+    }
+    if (!do_write_file(ctx, *op, err)) {
+      // Restored files already hold correct bytes, so do not roll back.
+      result.message = err;
+      log_line(L"repair: failed restoring a file: " + err);
+      return result;
+    }
+    ++restored;
+    log_line(L"repair: restored " + utf8_to_wide(op->path));
+    report(progress, 2, static_cast<float>(restored) /
+                             static_cast<float>(std::max<size_t>(to_restore.size(), 1)));
+  }
+  size_t shortcuts_restored = 0;
+  for (const Op* op : shortcuts_to_restore) {
+    if (!do_shortcut(ctx, *op, err)) {
+      result.message = err;
+      log_line(L"repair: failed recreating a shortcut: " + err);
+      return result;
+    }
+    ++shortcuts_restored;
+  }
+  // Replaced files/shortcuts journaled Restore entries with .xwi-bak backups
+  // (run_install's committed cleanup normally drops them). Repair must do
+  // the same, or a later uninstall rollback would resurrect the damaged bytes.
+  {
+    std::vector<std::wstring> restored_paths = to_restore_paths;
+    restored_paths.insert(restored_paths.end(), shortcut_paths.begin(), shortcut_paths.end());
+    std::vector<std::string> keys;
+    for (const std::wstring& p : restored_paths) {
+      keys.push_back(wide_to_utf8(lower_wide(repair_norm_seps(p))));
+    }
+    std::vector<JournalEntry> kept;
+    kept.reserve(ctx.data.journal.size());
+    for (const JournalEntry& e : ctx.data.journal) {
+      bool drop = false;
+      if (e.kind == kJournalRestore) {
+        const std::string key =
+            wide_to_utf8(lower_wide(repair_norm_seps(utf8_to_wide(e.path))));
+        drop = std::find(keys.begin(), keys.end(), key) != keys.end();
+        if (drop) {
+          const std::wstring backup = utf8_to_wide(e.backup);
+          clear_readonly(backup);
+          delete_file_force(backup);
+        }
+      }
+      if (!drop) kept.push_back(e);
+    }
+    ctx.data.journal = std::move(kept);
+  }
+  if (!ctx.write_dat(err)) {
+    result.message = err;
+    return result;
+  }
+  report(progress, 3, 1.0f);
+  result.ok = true;
+  result.exitCode = 0;
+  result.message = format(L"Repair complete: %zu file(s) restored, %zu verified, %zu shortcut(s) recreated.",
+                           restored, verified, shortcuts_restored);
+  log_line(L"repair: " + result.message);
   return result;
 }
 

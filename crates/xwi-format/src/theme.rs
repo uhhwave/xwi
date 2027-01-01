@@ -14,7 +14,8 @@ use serde::{Deserialize, Serialize};
 use crate::error::{FormatError, Result};
 use crate::manifest::toml_error;
 use crate::plan::{
-    Assets, Backdrop, Branding, Chrome, Colors, Components, Corner, Curve, Layout, Motion, Radii,
+    Assets, Backdrop, Branding, Chrome, Colors, Components, Corner, Curve, DragFeel, Layout, Motion,
+    Radii,
     Rgba, Spacing, Theme, TypeSizes, Typography, image_magic_ok,
 };
 
@@ -36,6 +37,10 @@ pub struct ThemeFile {
     pub components: Option<ComponentFile>,
     /// Optional custom branding images, relative to the theme file directory.
     pub branding: Option<BrandingFile>,
+    /// Optional drag-install feel tokens (drag presentation style only).
+    pub drag: Option<DragFile>,
+    /// Orthogonal design axes and readable progress pacing (`[design]`).
+    pub design: Option<DesignFile>,
     /// Semantic color overrides for light mode (same keys as `[color]`).
     pub light: Option<BTreeMap<String, String>>,
     /// Semantic color overrides for dark mode (same keys as `[color]`).
@@ -116,6 +121,104 @@ pub struct BrandingFile {
     pub hero_opacity: Option<f32>,
 }
 
+/// `[drag]` section: drag-install feel tokens. Every field is optional and
+/// falls back to [`DragFeel`] defaults. Validated ranges mirror the wire
+/// check in `plan::Theme::validate`.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DragFile {
+    /// Icon edge in DIP; 0 follows `type.logo`. Non-zero must be 48..=320.
+    pub icon_size: Option<u16>,
+    /// Velocity-smoothing stiffness feeding tilt while held, 1..=4000.
+    pub follow_stiffness: Option<f32>,
+    /// Velocity-smoothing damping feeding tilt while held, 0..=400.
+    pub follow_damping: Option<f32>,
+    /// Extra scale while held, 0..=0.5.
+    pub lift_scale: Option<f32>,
+    /// Max lean from horizontal velocity in degrees, 0..=30.
+    pub tilt_degrees: Option<f32>,
+    /// Magnetism radius as a fraction of folder width, 0..=2.
+    pub magnet_radius: Option<f32>,
+    /// Magnet pull strength at the folder centre, 0..=1.
+    pub magnet_strength: Option<f32>,
+    /// Folder pulse amplitude while magnetised, 0..=0.5.
+    pub pulse_amount: Option<f32>,
+    /// Master idle/entrance multiplier, 0..=3 (0 = calm still poster).
+    pub motion_amount: Option<f32>,
+    /// Arrow artwork: `curved`, `straight`, `flow` (animated dashes) or `none`.
+    pub arrow_style: Option<String>,
+    /// Show the large poster title.
+    pub show_title: Option<bool>,
+}
+
+impl DragFile {
+    fn merge(&mut self, over: DragFile) {
+        macro_rules! take {
+            ($f:ident) => {
+                if over.$f.is_some() {
+                    self.$f = over.$f;
+                }
+            };
+        }
+        take!(icon_size);
+        take!(follow_stiffness);
+        take!(follow_damping);
+        take!(lift_scale);
+        take!(tilt_degrees);
+        take!(magnet_radius);
+        take!(magnet_strength);
+        take!(pulse_amount);
+        take!(motion_amount);
+        take!(arrow_style);
+        take!(show_title);
+    }
+}
+
+/// `[design]` section: orthogonal design axes and readable progress pacing.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DesignFile {
+    /// Composition: `auto`, `editorial`, `floating-card`, `band`, `luna-rail` or `aqua-sheet`.
+    pub composition: Option<String>,
+    /// Material: `auto`, `flat`, `mica`, `paper`, `frosted`, `ink` or `soft-card`.
+    pub material: Option<String>,
+    /// Type voice: `system-ui`, `editorial-serif`, `mono`, `condensed`, `humanist`.
+    pub type_voice: Option<String>,
+    /// Minimum total visible install/uninstall time in ms (0 disables pacing).
+    pub min_install_ms: Option<u16>,
+    /// Minimum visible time per progress stage in ms (0 disables stage dwell).
+    pub min_stage_ms: Option<u16>,
+}
+
+impl DesignFile {
+    pub const COMPOSITIONS: &'static [&'static str] = &[
+        "auto", "editorial", "floating-card", "band", "luna-rail", "aqua-sheet", "candy-shell",
+    ];
+    pub const MATERIALS: &'static [&'static str] = &[
+        "auto", "flat", "mica", "paper", "frosted", "ink", "soft-card",
+        "aqua", "luna", "candy", "chrome", "cyber", "sticker",
+    ];
+    pub const TYPE_VOICES: &'static [&'static str] =
+        &["system-ui", "editorial-serif", "mono", "condensed", "humanist"];
+    pub const TYPE_VOICE_FAMILIES: &'static [&'static str] =
+        &["", "Georgia", "Consolas", "Bahnschrift", "Segoe UI"];
+
+    fn merge(&mut self, over: DesignFile) {
+        macro_rules! take {
+            ($f:ident) => {
+                if over.$f.is_some() {
+                    self.$f = over.$f;
+                }
+            };
+        }
+        take!(composition);
+        take!(material);
+        take!(type_voice);
+        take!(min_install_ms);
+        take!(min_stage_ms);
+    }
+}
+
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ChromeFile {
@@ -179,6 +282,49 @@ pub const PRESET_NAMES: &[&str] = &[
     "ember",
     "graphite",
     "aurora",
+    // Curated design directions (data files in `src/presets/`).
+    "win11", "quartz", "obsidian", "high-ink",
+    "broadsheet", "linen", "colophon", "folio", "cream-ink",
+    "fjord", "birch", "mist", "sage", "slate",
+    "noir", "charcoal-gold", "midnight-cobalt", "velvet", "deep-teal",
+    "terminal", "retro-tile", "signal", "plum", "blueprint",
+    // Y2K collection (aqua / Luna / Bondi / chrome / cyber / sticker).
+    "aqua", "luna", "bondi", "chrome-y2k", "cyber-y2k", "millennium",
+];
+
+/// Curated design-system presets, each a standalone TOML data file. Adding a
+/// new direction means adding one file here + its id in `PRESET_NAMES`.
+pub const CURATED_PRESETS: &[(&str, &str)] = &[
+    ("birch", include_str!("presets/birch.toml")),
+    ("blueprint", include_str!("presets/blueprint.toml")),
+    ("broadsheet", include_str!("presets/broadsheet.toml")),
+    ("charcoal-gold", include_str!("presets/charcoal-gold.toml")),
+    ("colophon", include_str!("presets/colophon.toml")),
+    ("cream-ink", include_str!("presets/cream-ink.toml")),
+    ("deep-teal", include_str!("presets/deep-teal.toml")),
+    ("fjord", include_str!("presets/fjord.toml")),
+    ("folio", include_str!("presets/folio.toml")),
+    ("high-ink", include_str!("presets/high-ink.toml")),
+    ("linen", include_str!("presets/linen.toml")),
+    ("midnight-cobalt", include_str!("presets/midnight-cobalt.toml")),
+    ("mist", include_str!("presets/mist.toml")),
+    ("noir", include_str!("presets/noir.toml")),
+    ("obsidian", include_str!("presets/obsidian.toml")),
+    ("plum", include_str!("presets/plum.toml")),
+    ("quartz", include_str!("presets/quartz.toml")),
+    ("retro-tile", include_str!("presets/retro-tile.toml")),
+    ("sage", include_str!("presets/sage.toml")),
+    ("signal", include_str!("presets/signal.toml")),
+    ("slate", include_str!("presets/slate.toml")),
+    ("terminal", include_str!("presets/terminal.toml")),
+    ("velvet", include_str!("presets/velvet.toml")),
+    ("win11", include_str!("presets/win11.toml")),
+    ("aqua", include_str!("presets/aqua.toml")),
+    ("bondi", include_str!("presets/bondi.toml")),
+    ("chrome-y2k", include_str!("presets/chrome-y2k.toml")),
+    ("cyber-y2k", include_str!("presets/cyber-y2k.toml")),
+    ("luna", include_str!("presets/luna.toml")),
+    ("millennium", include_str!("presets/millennium.toml")),
 ];
 
 /// The shipped presets. Kept as TOML so a new preset is data, not code.
@@ -1122,6 +1268,14 @@ fn merge(base: ThemeFile, over: ThemeFile) -> ThemeFile {
             b.button_height = o.button_height;
         }
     }
+    let (mut dr_base, mut dr_over) = (base.drag, over.drag);
+    if let (Some(b), Some(o)) = (&mut dr_base, &mut dr_over) {
+        b.merge(o.clone());
+    }
+    let (mut de_base, mut de_over) = (base.design, over.design);
+    if let (Some(b), Some(o)) = (&mut de_base, &mut de_over) {
+        b.merge(o.clone());
+    }
     let (mut br_base, mut br_over) = (base.branding, over.branding);
     if let (Some(b), Some(o)) = (&mut br_base, &mut br_over) {
         if o.logo.is_some() {
@@ -1150,6 +1304,8 @@ fn merge(base: ThemeFile, over: ThemeFile) -> ThemeFile {
         layout: l_base.or(l_over),
         components: cp_base.or(cp_over),
         branding: br_base.or(br_over),
+        drag: dr_base.or(dr_over),
+        design: de_base.or(de_over),
         light: map(base.light, over.light),
         dark: map(base.dark, over.dark),
     }
@@ -1181,6 +1337,9 @@ fn preset_file(name: &str, file: &str) -> Result<ThemeFile> {
         "graphite" => PRESET_GRAPHITE,
         "aurora" => PRESET_AURORA,
         other => {
+            if let Some((_, text)) = CURATED_PRESETS.iter().find(|(id, _)| *id == other) {
+                return parse_theme(text, file);
+            }
             let known = PRESET_NAMES
                 .iter()
                 .map(|n| format!("`{n}`"))
@@ -1591,11 +1750,96 @@ impl ThemeFile {
             }
         };
         let window = l.window.unwrap_or_else(|| vec![900, 560]);
-        if window.len() != 2 || window[0] < 640 || window[1] < 480 {
+        if window.len() != 2
+            || !(640..=4096).contains(&window[0])
+            || !(480..=4096).contains(&window[1])
+        {
             issues.push(format!(
-                "{file}: layout.window: expected `[width, height]` with width >= 640 and height >= 480"
+                "{file}: layout.window: expected `[width, height]` with width 640..=4096 and height 480..=4096"
             ));
         }
+
+        // [design]: orthogonal axes + readable progress pacing.
+        let df_design = merged.design.unwrap_or_default();
+        let enum_index = |issues: &mut Vec<String>, key: &str, val: Option<&str>, names: &[&str]| -> u16 {
+            match val {
+                None => 0,
+                Some(s) => match names.iter().position(|n| *n == s) {
+                    Some(i) => i as u16,
+                    None => {
+                        issues.push(format!("{file}: {key}: `{s}` is not one of {}", names.join(", ")));
+                        0
+                    }
+                },
+            }
+        };
+        let mut design = crate::plan::Design::default();
+        design.composition = enum_index(
+            &mut issues, "design.composition", df_design.composition.as_deref(),
+            DesignFile::COMPOSITIONS,
+        );
+        design.material = enum_index(
+            &mut issues, "design.material", df_design.material.as_deref(),
+            DesignFile::MATERIALS,
+        );
+        design.type_voice = enum_index(
+            &mut issues, "design.type_voice", df_design.type_voice.as_deref(),
+            DesignFile::TYPE_VOICES,
+        );
+        for (key, value) in [
+            ("design.min_install_ms", df_design.min_install_ms),
+            ("design.min_stage_ms", df_design.min_stage_ms),
+        ] {
+            if let Some(v) = value {
+                if v > crate::plan::Design::MAX_PACING_MS {
+                    issues.push(format!(
+                        "{file}: {key}: {v} is outside 0..={}",
+                        crate::plan::Design::MAX_PACING_MS
+                    ));
+                }
+            }
+        }
+        design.min_install_ms = df_design.min_install_ms;
+        design.min_stage_ms = df_design.min_stage_ms;
+
+        let df = merged.drag.unwrap_or_default();
+        let mut drag = DragFeel::default();
+        drag.icon_size = df.icon_size.unwrap_or(DragFeel::DEFAULT_ICON_SIZE);
+        if !(drag.icon_size == 0 || (48..=320).contains(&drag.icon_size)) {
+            issues.push(format!(
+                "{file}: drag.icon_size: {} is outside 0 or 48..=320",
+                drag.icon_size
+            ));
+        }
+        drag.follow_stiffness = df.follow_stiffness.unwrap_or(DragFeel::DEFAULT_FOLLOW_STIFFNESS);
+        num(&mut issues, "drag.follow_stiffness", drag.follow_stiffness, 1.0, 4000.0);
+        drag.follow_damping = df.follow_damping.unwrap_or(DragFeel::DEFAULT_FOLLOW_DAMPING);
+        num(&mut issues, "drag.follow_damping", drag.follow_damping, 0.0, 400.0);
+        drag.lift_scale = df.lift_scale.unwrap_or(DragFeel::DEFAULT_LIFT_SCALE);
+        num(&mut issues, "drag.lift_scale", drag.lift_scale, 0.0, 0.5);
+        drag.tilt_degrees = df.tilt_degrees.unwrap_or(DragFeel::DEFAULT_TILT_DEGREES);
+        num(&mut issues, "drag.tilt_degrees", drag.tilt_degrees, 0.0, 30.0);
+        drag.magnet_radius = df.magnet_radius.unwrap_or(DragFeel::DEFAULT_MAGNET_RADIUS);
+        num(&mut issues, "drag.magnet_radius", drag.magnet_radius, 0.0, 2.0);
+        drag.magnet_strength = df.magnet_strength.unwrap_or(DragFeel::DEFAULT_MAGNET_STRENGTH);
+        num(&mut issues, "drag.magnet_strength", drag.magnet_strength, 0.0, 1.0);
+        drag.pulse_amount = df.pulse_amount.unwrap_or(DragFeel::DEFAULT_PULSE_AMOUNT);
+        num(&mut issues, "drag.pulse_amount", drag.pulse_amount, 0.0, 0.5);
+        drag.motion_amount = df.motion_amount.unwrap_or(DragFeel::DEFAULT_MOTION_AMOUNT);
+        num(&mut issues, "drag.motion_amount", drag.motion_amount, 0.0, 3.0);
+        drag.arrow_style = match df.arrow_style.as_deref().unwrap_or("flow") {
+            "curved" => 0,
+            "straight" => 1,
+            "flow" => 2,
+            "none" => 3,
+            other => {
+                issues.push(format!(
+                    "{file}: drag.arrow_style: `{other}` is not `curved`, `straight`, `flow` or `none`"
+                ));
+                DragFeel::DEFAULT_ARROW_STYLE
+            }
+        };
+        drag.show_title = df.show_title.unwrap_or(true);
 
         // WCAG 2.2 AA: 4.5:1 for body text, 3:1 for large text and UI components.
         // System accents are resolved by the OS at runtime and cannot be checked here.
@@ -1628,9 +1872,15 @@ impl ThemeFile {
             colors.accent,
             4.5,
         );
+        if let Some(l) = light {
+            check_pair("light.text on light.surface", l.text, l.surface, 4.5);
+            check_pair("light.muted on light.surface", l.muted, l.surface, 4.5);
+            check_pair("light.on_accent on light.accent", l.on_accent, l.accent, 4.5);
+        }
         if let Some(d) = dark {
             check_pair("dark.text on dark.surface", d.text, d.surface, 4.5);
             check_pair("dark.muted on dark.surface", d.muted, d.surface, 4.5);
+            check_pair("dark.on_accent on dark.accent", d.on_accent, d.accent, 4.5);
         }
 
         if !issues.is_empty() {
@@ -1642,7 +1892,13 @@ impl ThemeFile {
             radii: Radii { control, card },
             spacing: Spacing { base, scale },
             typography: Typography {
-                family: t.family.unwrap_or_default(),
+                family: t.family.unwrap_or_else(|| {
+                    DesignFile::TYPE_VOICE_FAMILIES
+                        .get(design.type_voice as usize)
+                        .copied()
+                        .unwrap_or("")
+                        .to_string()
+                }),
                 display_scale,
                 body_scale,
                 caption_scale,
@@ -1693,6 +1949,8 @@ impl ThemeFile {
                 ring_radius: comps[3],
                 button_height: comps[4],
             },
+            drag,
+            design,
         })
     }
 }
@@ -1762,8 +2020,11 @@ mod tests {
                 .resolve("theme.toml")
                 .unwrap_or_else(|e| panic!("{name}: {e}"));
             theme.validate().unwrap_or_else(|e| panic!("{name}: {e}"));
-            if *name == "vivid" {
-                assert!(theme.light.is_none() && theme.dark.is_none(), "{name}");
+            if *name == "vivid" || CURATED_PRESETS.iter().any(|(id, _)| *id == *name) {
+                // Single-palette directions intentionally keep their own
+                // mood on every OS mode (like `vivid`); variants are optional
+                // and, when present, must pass the AA checks inside resolve().
+                assert!(!(theme.light.is_some() && theme.dark.is_some()), "{name}");
             } else {
                 assert!(
                     theme.light.is_some() != theme.dark.is_some(),

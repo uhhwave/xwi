@@ -1,0 +1,61 @@
+# Y2K sticker / holographic magazine aesthetic (2000): iridescent wash,
+# thick white sticker border with offset shadow, hot-pink gel and bold condensed type.
+[palette]
+paper = "#ECE6FB"
+surface = "#FCFAFF"
+raised = "#DED3F7"
+ink = "#221638"
+muted = "#5B4C7A"
+line = "#B9A8DE"
+brand = "#C41E6E"
+good = "#176B45"
+bad = "#B42318"
+on_brand = "#FFFFFF"
+
+[color]
+bg = "{palette.paper}"
+surface = "{palette.surface}"
+surface_alt = "{palette.raised}"
+text = "{palette.ink}"
+muted = "{palette.muted}"
+accent = "{palette.brand}"
+border = "{palette.line}"
+success = "{palette.good}"
+danger = "{palette.bad}"
+on_accent = "{palette.on_brand}"
+
+[type]
+display_scale = 1.2
+body_scale = 1.0
+caption_scale = 1.0
+weight_display = 800
+weight_body = 400
+
+[space]
+base = 9.0
+scale = 1.0
+
+[shape]
+control = 16
+card = 22
+
+[motion]
+enter_ms = 230
+exit_ms = 110
+curve = "spring"
+spring_stiffness = 260.0
+spring_damping = 24.0
+
+[chrome]
+backdrop = "gradient"
+corner = "round"
+
+[layout]
+density = "cozy"
+
+[design]
+composition = "floating-card"
+material = "sticker"
+type_voice = "condensed"
+min_install_ms = 1600
+min_stage_ms = 380

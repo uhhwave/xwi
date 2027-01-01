@@ -1,0 +1,57 @@
+[palette]
+paper = "#000000"
+surface = "#0A0A0A"
+raised = "#141414"
+ink = "#FFFFFF"
+muted = "#E2E2E2"
+line = "#FFFFFF"
+brand = "#FFE600"
+good = "#4ADE80"
+bad = "#FF6B6B"
+on_brand = "#000000"
+
+[color]
+bg = "{palette.paper}"
+surface = "{palette.surface}"
+surface_alt = "{palette.raised}"
+text = "{palette.ink}"
+muted = "{palette.muted}"
+accent = "{palette.brand}"
+border = "{palette.line}"
+success = "{palette.good}"
+danger = "{palette.bad}"
+on_accent = "{palette.on_brand}"
+
+[type]
+display_scale = 1.0
+body_scale = 1.0
+caption_scale = 1.0
+weight_display = 600
+weight_body = 400
+
+[space]
+base = 7.0
+scale = 0.9
+
+[shape]
+control = 0
+card = 0
+
+[motion]
+enter_ms = 80
+exit_ms = 100
+curve = "ease-out"
+spring_stiffness = 160.0
+spring_damping = 26.0
+
+[chrome]
+backdrop = "solid"
+corner = "square"
+
+[layout]
+density = "compact"
+
+[design]
+composition = "auto"
+material = "ink"
+type_voice = "system-ui"

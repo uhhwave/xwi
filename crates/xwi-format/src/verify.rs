@@ -3,7 +3,8 @@
 //!
 //! Used by `xwi verify`; pure Rust so CI can run it anywhere.
 
-use std::io::Read;
+use std::fs::File;
+use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use sha2::{Digest, Sha256};
@@ -53,30 +54,21 @@ pub struct VerifyReport {
     pub warnings: Vec<String>,
 }
 
-fn decode_zstd_checked(frame: &[u8], expected: u64, label: &str) -> Result<Vec<u8>> {
-    let decoder = zstd::stream::read::Decoder::new(frame)
-        .map_err(|e| fail(format!("{label}: cannot start zstd decoder: {e}")))?;
-    let mut raw = Vec::new();
-    let limit = expected.saturating_add(1);
-    let mut limited = decoder.take(limit);
-    limited
-        .read_to_end(&mut raw)
-        .map_err(|e| fail(format!("{label}: zstd decompression failed: {e}")))?;
-    if raw.len() as u64 != expected {
-        return Err(fail(format!(
-            "{label}: decompressed size is {}, index says {expected}",
-            raw.len()
-        )));
-    }
-    Ok(raw)
-}
-
-fn verify_block(entry: &IndexEntry, frame: &[u8], total: &mut u64) -> Result<()> {
+/// Stream one block from `reader` (exactly the compressed bytes) into a
+/// BLAKE3 hasher without materializing the decompressed file: a hostile or
+/// merely huge payload (up to the 4 TiB limit) must not force a matching
+/// allocation. The decompressed byte count is capped at `entry.size + 1`.
+fn verify_block_reader(
+    entry: &IndexEntry,
+    reader: &mut dyn Read,
+    frame_len: u64,
+    total: &mut u64,
+) -> Result<()> {
     let label = format!("block for `{}`", entry.path);
-    if frame.len() as u64 != entry.compressed_size {
+    if frame_len != entry.compressed_size {
         return Err(fail(format!(
             "{label}: compressed size is {}, index says {}",
-            frame.len(),
+            frame_len,
             entry.compressed_size
         )));
     }
@@ -109,32 +101,63 @@ fn verify_block(entry: &IndexEntry, frame: &[u8], total: &mut u64) -> Result<()>
             )));
         }
     }
-    let raw = match entry.codec {
+    let mut hasher = blake3::Hasher::new();
+    let mut produced: u64 = 0;
+    let mut buf = [0u8; 64 * 1024];
+    let read_fail = |e: std::io::Error| fail(format!("{label}: cannot read block: {e}"));
+    match entry.codec {
         CODEC_STORED => {
-            if frame.len() as u64 != entry.size {
+            if frame_len != entry.size {
                 return Err(fail(format!(
                     "{label}: stored size is {}, index says {}",
-                    frame.len(),
+                    frame_len,
                     entry.size
                 )));
             }
-            frame.to_vec()
+            let mut limited = reader.take(frame_len);
+            loop {
+                let n = limited.read(&mut buf).map_err(read_fail)?;
+                if n == 0 {
+                    break;
+                }
+                hasher.update(&buf[..n]);
+                produced += n as u64;
+            }
         }
         CODEC_ZSTD => {
-            if entry.size == 0 && !frame.is_empty() {
+            if entry.size == 0 && frame_len != 0 {
                 return Err(fail(format!(
                     "{label}: empty file has a non-empty zstd block"
                 )));
             }
-            decode_zstd_checked(frame, entry.size, &label)?
+            let decoder = zstd::stream::read::Decoder::new(reader.take(frame_len))
+                .map_err(|e| fail(format!("{label}: cannot start zstd decoder: {e}")))?;
+            let limit = entry.size.saturating_add(1);
+            let mut limited = decoder.take(limit);
+            loop {
+                let n = limited
+                    .read(&mut buf)
+                    .map_err(|e| fail(format!("{label}: zstd decompression failed: {e}")))?;
+                if n == 0 {
+                    break;
+                }
+                hasher.update(&buf[..n]);
+                produced += n as u64;
+            }
         }
         other => {
             return Err(fail(format!(
                 "{label}: unsupported codec {other} (known: 0 stored, 1 zstd)"
             )));
         }
-    };
-    let hash = *blake3::hash(&raw).as_bytes();
+    }
+    if produced != entry.size {
+        return Err(fail(format!(
+            "{label}: decompressed size is {}, index says {}",
+            produced, entry.size
+        )));
+    }
+    let hash = *hasher.finalize().as_bytes();
     if hash != entry.hash {
         return Err(fail(format!(
             "{label}: BLAKE3 mismatch (index {}, actual {})",
@@ -143,6 +166,11 @@ fn verify_block(entry: &IndexEntry, frame: &[u8], total: &mut u64) -> Result<()>
         )));
     }
     Ok(())
+}
+
+fn verify_block(entry: &IndexEntry, frame: &[u8], total: &mut u64) -> Result<()> {
+    let mut cursor = Cursor::new(frame);
+    verify_block_reader(entry, &mut cursor, frame.len() as u64, total)
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -237,22 +265,34 @@ fn verify_slices(bytes: &[u8], plan: &Plan, setup_path: &Path) -> Result<(Vec<In
             )));
         }
         let path = base_dir.join(&info.name);
-        let slice_bytes = std::fs::read(&path).map_err(|e| {
+        let read_err = |e: std::io::Error| {
             fail(format!(
                 "slice `{}` ({}): cannot read: {e}",
                 info.name,
                 path.display()
             ))
-        })?;
-        if slice_bytes.len() as u64 != info.size {
+        };
+        let mut slice = File::open(&path).map_err(read_err)?;
+        let slice_len = slice.metadata().map_err(read_err)?.len();
+        if slice_len != info.size {
             return Err(fail(format!(
                 "slice `{}`: size is {} bytes, plan says {}",
-                info.name,
-                slice_bytes.len(),
-                info.size
+                info.name, slice_len, info.size
             )));
         }
-        let digest = Sha256::digest(&slice_bytes);
+        let digest = {
+            let mut hasher = Sha256::new();
+            slice.seek(SeekFrom::Start(0)).map_err(read_err)?;
+            let mut buf = [0u8; 64 * 1024];
+            loop {
+                let n = slice.read(&mut buf).map_err(read_err)?;
+                if n == 0 {
+                    break;
+                }
+                hasher.update(&buf[..n]);
+            }
+            hasher.finalize()
+        };
         if digest.as_slice() != &info.sha256[..] {
             return Err(fail(format!(
                 "slice `{}`: SHA-256 mismatch (plan {}, actual {})",
@@ -261,7 +301,12 @@ fn verify_slices(bytes: &[u8], plan: &Plan, setup_path: &Path) -> Result<(Vec<In
                 hex(&digest)
             )));
         }
-        let header = SliceHeader::decode(&slice_bytes)
+        let mut header_bytes = [0u8; SLICE_HEADER_SIZE];
+        slice
+            .seek(SeekFrom::Start(0))
+            .and_then(|_| slice.read_exact(&mut header_bytes))
+            .map_err(read_err)?;
+        let header = SliceHeader::decode(&header_bytes)
             .map_err(|e| fail(format!("slice `{}` header: {e}", info.name)))?;
         let index_offset = usize::try_from(header.index_offset).map_err(|_| {
             fail(format!(
@@ -273,14 +318,18 @@ fn verify_slices(bytes: &[u8], plan: &Plan, setup_path: &Path) -> Result<(Vec<In
         let index_end = index_offset
             .checked_add(index_size)
             .ok_or_else(|| fail(format!("slice `{}`: index range overflows", info.name)))?;
-        if index_offset < SLICE_HEADER_SIZE || index_end != slice_bytes.len() {
+        if index_offset < SLICE_HEADER_SIZE || index_end as u64 != slice_len {
             return Err(fail(format!(
                 "slice `{}`: index range [{index_offset:#x}, {index_end:#x}) does not end at EOF ({:#x}) or overlaps the header",
-                info.name,
-                slice_bytes.len()
+                info.name, slice_len
             )));
         }
-        let entries = decode_index_slice(&slice_bytes[index_offset..index_end])
+        let mut index_bytes = vec![0u8; index_size];
+        slice
+            .seek(SeekFrom::Start(index_offset as u64))
+            .and_then(|_| slice.read_exact(&mut index_bytes))
+            .map_err(read_err)?;
+        let entries = decode_index_slice(&index_bytes)
             .map_err(|e| fail(format!("slice `{}` index: {e}", info.name)))?;
         if entries.is_empty() {
             return Err(fail(format!("slice `{}` contains no entries", info.name)));
@@ -293,7 +342,11 @@ fn verify_slices(bytes: &[u8], plan: &Plan, setup_path: &Path) -> Result<(Vec<In
                 index_offset,
                 &format!("block {label}"),
             )?;
-            verify_block(entry, &slice_bytes[start..end], &mut total)?;
+            slice
+                .seek(SeekFrom::Start(start as u64))
+                .map_err(read_err)?;
+            let mut limited = (&mut slice).take((end - start) as u64);
+            verify_block_reader(entry, &mut limited, (end - start) as u64, &mut total)?;
 
             let id = entry.file_id as usize;
             if id >= 1_000_000 {

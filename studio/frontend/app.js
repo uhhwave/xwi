@@ -3,7 +3,7 @@ import {
   state, TABS, $, $$, esc, invoke, setRerender, updateChrome, saveProject, setDirtyFlag,
   runValidation, runPreview, schedulePreview, openModal, isModalOpen, toast,
   resetHistory, undoEdit, redoEdit, isFriendly, applyStudioPrefs, setFriendly, setStudioTheme,
-  setReloadHandler, STUDIO_THEMES,
+  setReloadHandler, STUDIO_THEMES, ensureActiveScene, activeSceneIds,
 } from './lib.js';
 import { renderProject } from './project.js';
 import { renderAppearance } from './appearance.js';
@@ -130,7 +130,7 @@ function welcomeHtml() {
       <div class="feature">
         <span class="feature-ico">${FEATURE_ICONS.text}</span>
         <div><strong>${friendly ? 'Edit words & screens' : 'Strings &amp; scenes'}</strong><span>${friendly
-          ? 'Rewrite the text on each screen, add more languages and customize the five built-in screens.'
+          ? 'Rewrite the text on each screen, add more languages and customize the built-in screens.'
           : 'Locale files, required keys, and per-scene element overrides.'}</span></div>
       </div>
       <div class="feature">
@@ -147,7 +147,7 @@ const TAB_GUIDE = [
   { tab: 'project', label: 'Basics', blurb: 'Name your app, choose where it installs and add shortcuts.' },
   { tab: 'appearance', label: 'Look & feel', blurb: 'Pick a style, tune colors, add a logo or hero image and watch the live preview.' },
   { tab: 'strings', label: 'Text', blurb: 'Rewrite the words on every screen and add more languages.' },
-  { tab: 'scenes', label: 'Screens', blurb: 'See the five setup screens and customize what appears on each one.' },
+  { tab: 'scenes', label: 'Screens', blurb: 'See the setup screens and customize what appears on each one.' },
   { tab: 'build', label: 'Build & test', blurb: 'Make the setup exe, try it safely and check the finished file.' },
 ];
 
@@ -246,9 +246,9 @@ async function openProject(path, opts = {}) {
   state.previewError = '';
   state.previewLoading = false;
   state.previewStale = true;
-  state.previewScene = '1';
   state.previewDpi = 96;
-  state.editScene = '1';
+  ensureActiveScene();
+  state.editScene = activeSceneIds()[0];
   state.localeEdit = data.manifest?.ui?.default_locale || Object.keys(data.locales || {})[0] || '';
   state.addingLocale = false;
   state.newLocale = '';
@@ -442,15 +442,17 @@ async function boot() {
   applyStudioPrefs();
   bindChrome();
   try {
-    const [schema, defaults, presets, recipes] = await Promise.all([
+    const [schema, defaults, presets, savedPresets, recipes] = await Promise.all([
       invoke('studio_schema'),
       invoke('scene_defaults'),
       invoke('theme_presets').catch(() => null),
+      invoke('custom_presets').catch(() => null),
       invoke('wizard_recipes').catch(() => null),
     ]);
     if (schema) state.schema = schema;
     if (defaults) state.defaults = defaults;
     if (Array.isArray(presets) && presets.length) state.presets = presets;
+    if (Array.isArray(savedPresets)) state.customPresets = savedPresets;
     if (Array.isArray(recipes) && recipes.length) state.recipes = recipes;
   } catch (e) {
     toast(isFriendly() ? 'Studio backend unavailable' : 'Studio backend unavailable', String(e), 'error');

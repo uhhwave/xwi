@@ -9,6 +9,28 @@ const PREVIEW_SCENES = [
   { id: '3', label: 'Options' },
   { id: '5', label: 'Finish' },
 ];
+const UI_STYLES = [
+  { id: 'windows', title: 'Classic wizard', hint: 'Welcome, then options, then Install.' },
+  { id: 'pkg', title: 'Step-by-step', hint: 'Like macOS Installer: step rail, destination page, and a Customize page for optional parts.' },
+  { id: 'drag', title: 'Drag to install', hint: 'Like a macOS disk image: one window, drag the app icon onto the folder.' },
+];
+function previewScenes() {
+  if (wiz.uiStyle === 'pkg') {
+    return [
+      { id: '1', label: 'Welcome' },
+      { id: '3', label: 'Destination' },
+      { id: '10', label: 'Customize' },
+      { id: '5', label: 'Finish' },
+    ];
+  }
+  if (wiz.uiStyle === 'drag') {
+    return [
+      { id: '11', label: 'Drag to install' },
+      { id: '5', label: 'Finish' },
+    ];
+  }
+  return PREVIEW_SCENES;
+}
 let previewTimer = 0;
 let previewSeq = 0;
 
@@ -46,6 +68,13 @@ const wiz = {
   accent: '',
   showAllPresets: false,
   recipe: 'standard',
+  uiStyle: 'windows',
+  // Drag-feel overrides (only used when uiStyle is 'drag'). Empty fields
+  // fall back to the built-in feel; every value is validated by the writer.
+  dragIconSize: '',
+  dragMotion: '',
+  dragArrow: 'flow',
+  dragTitle: true,
   previewScene: '1',
   previewKey: '',
   previewImage: '',
@@ -98,7 +127,25 @@ function stepLabel(index) {
   return STEPS[index]?.label || '';
 }
 
+function dragFeelError() {
+  if (wiz.uiStyle !== 'drag') return '';
+  const iconRaw = String(wiz.dragIconSize).trim();
+  if (iconRaw !== '') {
+    const n = Number(iconRaw);
+    if (!Number.isInteger(n) || !(n === 0 || (n >= 48 && n <= 320))) {
+      return 'Icon size must be blank (follow logo size), 0, or 48–320 DIP.';
+    }
+  }
+  const motionRaw = String(wiz.dragMotion).trim();
+  if (motionRaw !== '') {
+    const n = Number(motionRaw);
+    if (!Number.isFinite(n) || n < 0 || n > 3) return 'Motion amount must be between 0 and 3.';
+  }
+  return '';
+}
+
 export function canStartStep() {
+  if (dragFeelError()) return false;
   if (wiz.step === 0) return wiz.appName.trim().length > 0;
   if (wiz.step === 1) return displayInstallDir().trim().length > 0;
   if (wiz.step === 2) return presetList().some((p) => p.id === wiz.preset);
@@ -121,6 +168,41 @@ function applyRecipe(id) {
   render();
 }
 
+function dragOverrides() {
+  if (wiz.uiStyle !== 'drag') return null;
+  const out = {};
+  const icon = Number(wiz.dragIconSize);
+  if (String(wiz.dragIconSize).trim() !== '' && Number.isFinite(icon)) out.icon_size = Math.round(icon);
+  const motion = Number(wiz.dragMotion);
+  if (String(wiz.dragMotion).trim() !== '' && Number.isFinite(motion)) out.motion_amount = motion;
+  if (wiz.dragArrow && wiz.dragArrow !== 'flow') out.arrow_style = wiz.dragArrow;
+  if (wiz.dragTitle === false) out.show_title = false;
+  return Object.keys(out).length ? out : null;
+}
+
+function dragControlsHtml() {
+  if (wiz.uiStyle !== 'drag') return '';
+  return `<div class="wf wiz-drag-controls">
+    <span class="wf-label">Drag feel</span>
+    <div class="wiz-drag-grid">
+      <label class="wf"><span>Icon size (DIP, blank = follow logo)</span>
+        <input type="text" inputmode="numeric" data-wiz-drag="icon" value="${esc(wiz.dragIconSize)}" placeholder="128" autocomplete="off">
+      </label>
+      <label class="wf"><span>Motion amount (0 calm – 3 lively)</span>
+        <input type="text" inputmode="decimal" data-wiz-drag="motion" value="${esc(wiz.dragMotion)}" placeholder="1" autocomplete="off">
+      </label>
+      <label class="wf"><span>Arrow</span>
+        <select data-wiz-drag="arrow">
+          ${['flow', 'curved', 'straight', 'none'].map((a) => `<option value="${a}" ${wiz.dragArrow === a ? 'selected' : ''}>${a}</option>`).join('')}
+        </select>
+      </label>
+      <label class="toggle"><input type="checkbox" data-wiz-drag="title" ${wiz.dragTitle ? 'checked' : ''}> <span>Show the big title</span></label>
+    </div>
+    <span class="hint-line">Fine-tune follow stiffness, magnet pull, pulse and tilt later in Appearance &rarr; Drag feel.</span>
+    ${dragFeelError() ? `<div class="wizard-error" role="alert">${esc(dragFeelError())}</div>` : ''}
+  </div>`;
+}
+
 function wizardRequest() {
   return {
     parent: wiz.parent.trim(),
@@ -138,6 +220,8 @@ function wizardRequest() {
     recipe: wiz.recipe || 'standard',
     startMenuShortcut: !!wiz.startMenu,
     desktopShortcut: !!wiz.desktop,
+    ui_style: wiz.uiStyle || 'windows',
+    drag: dragOverrides(),
   };
 }
 
@@ -153,6 +237,11 @@ function draftPreviewKey() {
     wiz.launch.trim(),
     wiz.preset,
     wiz.accent,
+    wiz.uiStyle,
+    wiz.dragIconSize,
+    wiz.dragMotion,
+    wiz.dragArrow,
+    !!wiz.dragTitle,
     !!wiz.startMenu,
     !!wiz.desktop,
   ]);
@@ -161,7 +250,8 @@ function draftPreviewKey() {
 function previewBoxHtml() {
   const key = draftPreviewKey();
   if (wiz.previewKey === key && wiz.previewImage) {
-    const scene = PREVIEW_SCENES.find((s) => s.id === wiz.previewScene) || PREVIEW_SCENES[0];
+    const scenes = previewScenes();
+    const scene = scenes.find((s) => s.id === wiz.previewScene) || scenes[0];
     return `<img class="wiz-live-img" alt="Real installer preview: ${esc(scene.label)} screen" src="data:image/png;base64,${wiz.previewImage}">`;
   }
   if (wiz.previewKey === key && wiz.previewError) {
@@ -349,6 +439,16 @@ function lookPane() {
           <span class="hint-line">${wiz.showAllPresets ? 'Showing every built-in style.' : `${FEATURED_PRESETS} favorites shown &mdash; the rest are one click away.`}</span>
         </div>` : ''}
       </div>
+      <div class="wf">
+        <span class="wf-label" id="wizUiStyleLabel">How does installation feel?</span>
+        <div class="wiz-recipes" role="group" aria-labelledby="wizUiStyleLabel">
+          ${UI_STYLES.map((s) => `<button type="button" class="choice-card recipe-card ${wiz.uiStyle === s.id ? 'active' : ''}" data-wiz-uistyle="${esc(s.id)}" aria-pressed="${wiz.uiStyle === s.id ? 'true' : 'false'}">
+            <span class="choice-top"><strong>${esc(s.title)}</strong></span>
+            <span class="choice-hint">${esc(s.hint)}</span>
+          </button>`).join('')}
+        </div>
+        ${dragControlsHtml()}
+      </div>
       <div class="wiz-look-preview">
         <div class="wiz-live-head">
           <strong>Live preview</strong>
@@ -356,7 +456,7 @@ function lookPane() {
         </div>
         <div class="wiz-live-box" id="wizLiveBox">${previewBoxHtml()}</div>
         <div class="seg wiz-scene-seg" role="group" aria-label="Preview screen">
-          ${PREVIEW_SCENES.map((s) => `<button type="button" class="${wiz.previewScene === s.id ? 'active' : ''}" data-wiz-preview-scene="${s.id}" aria-pressed="${wiz.previewScene === s.id ? 'true' : 'false'}">${esc(s.label)}</button>`).join('')}
+          ${previewScenes().map((s) => `<button type="button" class="${wiz.previewScene === s.id ? 'active' : ''}" data-wiz-preview-scene="${s.id}" aria-pressed="${wiz.previewScene === s.id ? 'true' : 'false'}">${esc(s.label)}</button>`).join('')}
         </div>
         <span class="hint-line">Rendered by the real xWI installer with your app name, style and accent. Nothing is saved yet.</span>
       </div>
@@ -388,6 +488,7 @@ function summaryRows() {
     ['Files', `${files}<br>${launch}`],
     ['Install', `${esc(scope)}<br><span class="mono break">${esc(displayInstallDir())}</span><br>Shortcuts: ${esc(shortcutText)}`],
     ['Look', `${esc(p.title)}${wiz.accent ? ` with accent <span class="mono">${esc(wiz.accent)}</span>` : ' with its own accent'}`],
+    ['Installation style', wiz.uiStyle === 'drag' ? `Drag to install${wiz.dragIconSize.trim() ? `, icon ${esc(wiz.dragIconSize.trim())} DIP` : ''}${wiz.dragArrow !== 'flow' ? `, ${esc(wiz.dragArrow)} arrow` : ''}${wiz.dragTitle === false ? ', no title' : ''}` : wiz.uiStyle === 'pkg' ? 'Step-by-step (pkg)' : 'Classic wizard'],
   ];
 }
 
@@ -576,6 +677,31 @@ function bind() {
   root.querySelectorAll('[data-wiz-recipe]').forEach((btn) => {
     btn.addEventListener('click', () => applyRecipe(btn.dataset.wizRecipe));
   });
+  root.querySelectorAll('[data-wiz-drag]').forEach((el) => {
+    const key = el.dataset.wizDrag;
+    const apply = () => {
+      if (key === 'icon') wiz.dragIconSize = el.value;
+      else if (key === 'motion') wiz.dragMotion = el.value;
+      else if (key === 'arrow') wiz.dragArrow = el.value;
+      else if (key === 'title') wiz.dragTitle = el.checked;
+      refreshLivePreview();
+      // Drag-feel controls change the real stub preview (draftPreviewKey
+      // includes them); without this the image stays stale until a preset or
+      // style click happens to call render().
+      scheduleWizardPreview();
+    };
+    el.addEventListener('input', apply);
+    el.addEventListener('change', apply);
+  });
+  root.querySelectorAll('[data-wiz-uistyle]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (wiz.uiStyle === btn.dataset.wizUistyle) return;
+      wiz.uiStyle = btn.dataset.wizUistyle;
+      const scenes = previewScenes();
+      if (!scenes.some((s) => s.id === wiz.previewScene)) wiz.previewScene = scenes[0].id;
+      render();
+    });
+  });
   root.querySelectorAll('[data-wiz-preset]').forEach((btn) => {
     btn.addEventListener('click', () => {
       if (wiz.preset === btn.dataset.wizPreset) return;
@@ -696,6 +822,11 @@ export function openSetupWizard(onDone) {
     accent: '',
     showAllPresets: false,
     recipe: 'standard',
+    uiStyle: 'windows',
+    dragIconSize: '',
+    dragMotion: '',
+    dragArrow: 'flow',
+    dragTitle: true,
     previewScene: '1',
     previewKey: '',
     previewImage: '',

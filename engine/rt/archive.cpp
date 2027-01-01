@@ -79,7 +79,7 @@ bool parse_index_bytes(const uint8_t* p, size_t n, int slice_index, bool require
     err = format(L"archive: index lists %u files, above the %u limit", count, kMaxEntries);
     return false;
   }
-  if (static_cast<uint64_t>(count) > r.remaining() / 70 + 1) {
+  if (static_cast<uint64_t>(count) > r.remaining() / 70) {
     err = L"archive: index entry count exceeds its byte length";
     return false;
   }
@@ -106,7 +106,7 @@ bool parse_index_bytes(const uint8_t* p, size_t n, int slice_index, bool require
       err = format(L"archive: index path `%hs` is not a safe relative path", e.path.c_str());
       return false;
     }
-    if (!seen_paths.insert(lower_ascii(e.path)).second) {
+    if (!seen_paths.insert(wide_to_utf8(lower_wide(utf8_to_wide(e.path)))).second) {
       err = format(L"archive: duplicate index path `%hs` (case-insensitive)", e.path.c_str());
       return false;
     }
@@ -364,7 +364,7 @@ bool Archive::open_sliced(const std::wstring& exe_path, const Plan& plan, std::w
         err = L"archive: slice paths are not globally sorted";
         return false;
       }
-      if (!seen_paths.insert(lower_ascii(e.path)).second) {
+      if (!seen_paths.insert(wide_to_utf8(lower_wide(utf8_to_wide(e.path)))).second) {
         err = format(L"archive: duplicate index path `%hs` (case-insensitive)", e.path.c_str());
         return false;
       }

@@ -1,0 +1,57 @@
+[palette]
+paper = "#141416"
+surface = "#1E1E22"
+raised = "#2A2A30"
+ink = "#F7F4ED"
+muted = "#B2ACA0"
+line = "#3A3A42"
+brand = "#D8A94A"
+good = "#176B45"
+bad = "#B42318"
+on_brand = "#151108"
+
+[color]
+bg = "{palette.paper}"
+surface = "{palette.surface}"
+surface_alt = "{palette.raised}"
+text = "{palette.ink}"
+muted = "{palette.muted}"
+accent = "{palette.brand}"
+border = "{palette.line}"
+success = "{palette.good}"
+danger = "{palette.bad}"
+on_accent = "{palette.on_brand}"
+
+[type]
+display_scale = 1.25
+body_scale = 1.0
+caption_scale = 1.0
+weight_display = 600
+weight_body = 400
+
+[space]
+base = 8.0
+scale = 1.0
+
+[shape]
+control = 6
+card = 12
+
+[motion]
+enter_ms = 190
+exit_ms = 100
+curve = "ease-out"
+spring_stiffness = 160.0
+spring_damping = 26.0
+
+[chrome]
+backdrop = "solid"
+corner = "round"
+
+[layout]
+density = "cozy"
+
+[design]
+composition = "floating-card"
+material = "soft-card"
+type_voice = "editorial-serif"

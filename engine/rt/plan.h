@@ -1,4 +1,4 @@
-// xWI plan v1 — typed model and parser (`specs/plan-format.md`).
+// xWI plan v2 — typed model and parser (`specs/plan-format.md`).
 #pragma once
 
 #include "common.h"
@@ -32,6 +32,8 @@ enum : uint16_t {
   kSceneUninstall = 7,
   kSceneFailure = 8,
   kSceneUpdate = 9,
+  kSceneCustomize = 10,  // pkg style only (writer-built)
+  kSceneDrag = 11,       // drag style only (writer-built)
 };
 
 enum : uint16_t {
@@ -39,6 +41,13 @@ enum : uint16_t {
   kLayoutHeroLeft = 1,
   kLayoutSplit = 2,
   kLayoutCompact = 3,
+  kLayoutRail = 4,  // pkg style: left step rail + content
+};
+
+enum : uint16_t {
+  kUiStyleWindows = 0,
+  kUiStylePkg = 1,
+  kUiStyleDrag = 2,
 };
 
 enum : uint16_t {
@@ -55,6 +64,7 @@ enum : uint16_t {
 
 enum : uint16_t {
   kActionNone = 0,
+  // (values 8-10 are the runtime-only maintenance actions below)
   kActionNext = 1,
   kActionBack = 2,
   kActionInstall = 3,
@@ -62,6 +72,12 @@ enum : uint16_t {
   kActionClose = 5,
   kActionRetry = 6,
   kActionBrowse = 7,
+  // Runtime-built maintenance scenes only (never emitted by the writer):
+  // 8 repair, 9 launch the installed uninstaller, 10 go to the uninstall
+  // confirmation scene.
+  kActionRepair = 8,
+  kActionUninstallNow = 9,
+  kActionGotoUninstall = 10,
 };
 
 enum : uint32_t {
@@ -97,6 +113,7 @@ enum : uint16_t {
   kOpFlagAppendPath = 1 << 0,
   kOpFlagPrompt = 1 << 0,
   kOpFlagOptionDefaultOn = 1 << 1,  // Shortcut option checkbox starts checked
+  kOpFlagComponentDefaultOn = 1 << 2,  // WriteFile component toggle starts checked
 };
 
 enum : uint32_t {
@@ -126,6 +143,7 @@ struct Meta {
   uint32_t min_windows_build = 0;  // optional meta tag 13
   std::string license_text;        // optional meta tag 14
   uint64_t install_size = 0;       // optional meta tag 15
+  uint16_t ui_style = kUiStyleWindows;  // optional meta tag 16
 };
 
 struct Op {
@@ -151,7 +169,8 @@ struct Op {
   std::string args;
   std::string aumid;
   std::string icon;
-  uint32_t option_id = 0;  // optional shortcut toggle (TLV tag 7)
+  uint32_t option_id = 0;  // optional toggle: shortcut TLV tag 7, WriteFile tag 4
+  std::string component_label;  // WriteFile tag 5 (component toggle label)
 
   // Assoc / Prereq
   std::string extension;
@@ -235,7 +254,7 @@ struct Theme {
   float card_border = 1.0f, control_border = 1.0f;
   float ring_stroke = 6.0f, ring_radius = 56.0f, button_height = 36.0f;
 
-  // Optional v2.1 tokens (tags 36-39, emitted only when non-default/present).
+  // Optional v2.1 tokens (tags 36-40, emitted only when non-default/present).
   uint16_t hover_ms = 110;
   uint16_t press_ms = 70;
   uint16_t stagger_ms = 45;
@@ -244,9 +263,38 @@ struct Theme {
   std::vector<uint8_t> logo_data;  // raw encoded image bytes (tag 37)
   std::vector<uint8_t> hero_data;  // raw encoded image bytes (tag 38)
   float hero_opacity = 0.35f;      // tag 39
+  // Drag-install feel (tag 40; defaults when absent, emitted only when set).
+  uint16_t drag_icon_size = 0;          // DIP, 0 = follow type.logo
+  float drag_follow_stiffness = 1200.0f;
+  float drag_follow_damping = 64.0f;
+  float drag_lift_scale = 0.07f;
+  float drag_tilt_degrees = 3.0f;
+  float drag_magnet_radius = 0.62f;
+  float drag_magnet_strength = 0.55f;
+  float drag_pulse_amount = 0.06f;
+  float drag_motion_amount = 1.0f;
+  uint16_t drag_arrow_style = 2;        // 0 curved, 1 straight, 2 flow, 3 none
+  bool drag_show_title = true;
+
+  // Design axes and readable progress pacing (tag 41).
+  // 0xFFFF = absent (use default); explicit 0 disables pacing.
+  static constexpr uint16_t kPacingUnset = 0xFFFF;
+  uint16_t design_composition = 0;      // 0 auto..4 luna-rail, 5 aqua-sheet, 6 candy-shell
+  uint16_t design_material = 0;         // 0 auto..6 soft-card, 7 aqua, 8 luna, 9 candy,
+                                        // 10 chrome, 11 cyber, 12 sticker
+  uint16_t design_type_voice = 0;       // 0 system-ui, 1 editorial-serif, 2 mono, 3 condensed, 4 humanist
+  uint16_t min_install_ms = kPacingUnset;  // default 1400 when unset
+  uint16_t min_stage_ms = kPacingUnset;    // default 300 when unset
+
+  uint16_t effective_min_install_ms() const {
+    return min_install_ms == kPacingUnset ? 1400 : min_install_ms;
+  }
+  uint16_t effective_min_stage_ms() const {
+    return min_stage_ms == kPacingUnset ? 300 : min_stage_ms;
+  }
 
   static Theme defaults();
-  // Applies one theme token (tags 1..=39). Returns false on malformed payload.
+  // Applies one theme token (tags 1..=41). Returns false on malformed payload.
   // Unknown tags are ignored and return true.
   bool apply_token(uint16_t tag, const uint8_t* payload, size_t len);
   std::vector<uint8_t> token_value(uint16_t tag) const;
@@ -297,6 +345,7 @@ constexpr const char* kProgressStageFinishing = "progress.stage.finishing";
 constexpr const char* kProgressStageRollingBack = "progress.stage.rolling_back";
 constexpr const char* kProgressPercent = "progress.percent";
 constexpr const char* kOptionsBrowseTitle = "options.browse_title";
+constexpr const char* kOptionsDir = "options.dir";
 constexpr const char* kScopePerUser = "scope.per_user";
 constexpr const char* kScopeMachine = "scope.machine";
 constexpr const char* kCommonVersion = "common.version";
@@ -318,6 +367,14 @@ constexpr const char* kShortcutStartup = "shortcut.startup";
 constexpr const char* kCommonLanguage = "common.language";
 constexpr const char* kFinishUpdate = "finish.update";
 constexpr const char* kFinishUpdateShort = "finish.update_short";
+constexpr const char* kPkgIntroduction = "pkg.introduction";
+constexpr const char* kPkgLicense = "pkg.license";
+constexpr const char* kPkgDestination = "pkg.destination";
+constexpr const char* kPkgInstallType = "pkg.install_type";
+constexpr const char* kPkgInstall = "pkg.install";
+constexpr const char* kPkgSummary = "pkg.summary";
+constexpr const char* kDragHint = "drag.hint";
+constexpr const char* kDragBody = "drag.body";
 }  // namespace keys
 
 enum : uint16_t {

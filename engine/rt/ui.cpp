@@ -15,6 +15,7 @@
 #include <shobjidl.h>
 #include <wincodec.h>
 #include <winternl.h>
+#include <mmsystem.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -94,6 +95,8 @@ struct App {
   const Archive* archive = nullptr;
   bool uninstall = false;
   bool incomplete = false;
+  bool repairMode = false;       // setup --repair: scene 6 drives repair_install
+  bool maintenanceMode = false;  // uninstaller --repair: scene 6 delegates to Setup
 
   HWND hwnd = nullptr;
   HINSTANCE instance = nullptr;
@@ -145,7 +148,6 @@ struct App {
   ComPtr<IDWriteTextFormat> buttonFmt;
   ComPtr<IDWriteTextFormat> percentFmt;
   ComPtr<IDWriteTextFormat> glyphFmt;
-  ComPtr<IDWriteTextFormat> iconFmt;
   ComPtr<IDWriteTextFormat> logoFmt;
   ComPtr<IDWriteTextFormat> licenseFmt;
   float licenseScroll = 0.0f;
@@ -153,6 +155,65 @@ struct App {
   D2D1_RECT_F licenseBox{};
   bool licenseDragging = false;
   float licenseDragY = 0.0f;
+  // Drag-install scene: live icon position + home tile rects (set per frame).
+  bool dragActive = false;    // pointer is down on the app icon
+  float dragX = 0.0f;         // raw pointer position (DIP)
+  float dragY = 0.0f;
+  D2D1_RECT_F dragAppRect{};
+  D2D1_RECT_F dragFolderRect{};
+  bool dragRectsReady = false;
+  // Drag feel: while held the rendered icon centre is the pointer itself
+  // (direct 1:1 follow — one object, no trailing copy); it lifts/scales on
+  // grab, tilts with smoothed pointer velocity, and flies home on a miss.
+  // update_animation() owns the pose; reduced motion snaps to target.
+  float dragDispX = 0.0f;     // rendered icon centre (= pointer while held)
+  float dragDispY = 0.0f;
+  float dragVelX = 0.0f;      // smoothed pointer velocity, DIP/s (tilt input)
+  float dragVelY = 0.0f;
+  float dragPrevX = 0.0f;     // last raw pointer sample (velocity derivation)
+  float dragPrevY = 0.0f;
+  double dragPrevT = 0.0;     // ms timestamp of dragPrevX/Y
+  bool dragTimerFast = false; // 5 ms timer + 1 ms system resolution active
+  float dragGrabDX = 0.0f;    // pointer offset from icon centre at grab
+  float dragGrabDY = 0.0f;
+  float dragLift = 0.0f;      // 0 rest .. 1 grabbed (scale/shadow/tilt amount)
+  float dragAttract = 0.0f;   // 0 .. 1 folder magnetism + pulse amount
+  float dragHomeX = 0.0f;     // icon centre at rest (set per frame)
+  float dragHomeY = 0.0f;
+  float dragReturnT = 1.0f;   // return flight 0..1 (1 = parked at home)
+  float dragReturnFromX = 0.0f;
+  float dragReturnFromY = 0.0f;
+  float dragReturnFromLift = 0.0f;
+  float dragTime = 0.0f;      // seconds on the drag scene (idle sway phase)
+  // Cached drag brushes: created once per device in ensure_drag_brushes()
+  // instead of COM-allocating several brushes every frame at 60 fps.
+  ComPtr<ID2D1SolidColorBrush> dragFolderBack;
+  ComPtr<ID2D1SolidColorBrush> dragFolderFront;
+  ComPtr<ID2D1SolidColorBrush> dragBadgeGlyph;
+  ComPtr<ID2D1SolidColorBrush> dragBadgeFill;
+  ComPtr<ID2D1SolidColorBrush> dragShadow;
+  ComPtr<ID2D1SolidColorBrush> dragRing;     // accent at dragAttract alpha
+  ComPtr<ID2D1StrokeStyle> dragDashStroke;   // animated flow dashes
+  ComPtr<ID2D1SolidColorBrush> dragShaft;    // faint solid shaft under flow dashes
+  ComPtr<ID2D1SolidColorBrush> frostSheen;   // material="frosted" top highlight
+  // Y2K material brushes (created once per device, reused every frame).
+  ComPtr<ID2D1SolidColorBrush> y2kSheen;     // white gel specular / bevel highlight
+  ComPtr<ID2D1SolidColorBrush> y2kEdge;      // bright glass rim
+  ComPtr<ID2D1SolidColorBrush> y2kDarkEdge;  // metal bevel shadow
+  ComPtr<ID2D1SolidColorBrush> y2kScan;      // cyber scanlines
+  ComPtr<ID2D1SolidColorBrush> y2kRailMuted; // Luna rail inactive step text
+  ComPtr<ID2D1LinearGradientBrush> y2kRail;  // Luna blue task pane gradient
+  ComPtr<ID2D1LinearGradientBrush> y2kMetal; // brushed-metal vertical gradient
+  ComPtr<ID2D1LinearGradientBrush> y2kHolo;  // holographic diagonal wash
+  // Aqua (Safari 3.2.3 sampled ramps): clear + blue push buttons, etched edges.
+  ComPtr<ID2D1LinearGradientBrush> aquaClear;
+  ComPtr<ID2D1LinearGradientBrush> aquaBlue;
+  ComPtr<ID2D1SolidColorBrush> aquaEdge;      // #494949 clear-button border
+  ComPtr<ID2D1SolidColorBrush> aquaBlueEdge;  // #171683 blue-button border
+  ComPtr<ID2D1SolidColorBrush> aquaPulse;     // pulsing default-button sheen
+  ComPtr<ID2D1LinearGradientBrush> aquaChrome; // unified titlebar gradient
+  ComPtr<ID2D1SolidColorBrush> aquaAmber;      // minimize traffic-light bead
+  ComPtr<ID2D1SolidColorBrush> aquaInk;        // #0B2554 dark glyph on blue ramp
 
   Palette pal;
   Theme theme;
@@ -209,6 +270,18 @@ struct App {
   D2D1_RECT_F tooltipAnchor{};
   bool hasTooltip = false;
   std::unordered_map<uint32_t, bool> checks;
+  // install_summary counts are computed once (per-frame rescans of up to
+  // 1M plan ops would dominate repaint); shortcut toggles still filter the
+  // cached per-option counts at call time. Scope/version labels depend only
+  // on the resolved scope/version and locale, so they are cached per locale.
+  bool summaryCountsReady = false;
+  size_t summaryFiles = 0;
+  size_t summaryShortcutsAlways = 0;
+  std::vector<std::pair<uint32_t, size_t>> summaryShortcutsByOption;
+  int cachedScopeLocale = -1;
+  int cachedVersionLocale = -1;
+  std::wstring cachedScopeLabel;
+  std::wstring cachedVersionLabel;
   DWORD exitCode = 0;
   float sceneT = 1.0f;     // scene entrance animation, 0..1
   float hoverT = 0.0f;     // smoothed hover state for the hovered control
@@ -220,9 +293,35 @@ struct App {
   double lastTick = 0.0;
   double entryTick = 0.0;
   bool firstFrame = false;
+  // Paint gating: the timer advances animation state every tick, but a
+  // full software repaint only happens when something visible changed.
+  // (Unconditional repaint measured ~180% of one core at idle — it also
+  // starved input handling, which read as drag lag.)
+  bool dirty = true;               // state changed since last presented frame
+  float lastDragDispX = 0.0f;      // pose at last presented frame (change detect)
+  float lastDragDispY = 0.0f;
+  float lastDragTime = -1.0f;      // idle-clock value at last presented frame
+  double lastDragPaint = 0.0;      // last synchronous drag repaint (ms)
+  // Cached arrow shaft/head geometry: depends only on poster layout, so it
+  // is rebuilt when the layout changes instead of on every painted frame.
+  ComPtr<ID2D1PathGeometry> dragArrowPath;
+  ComPtr<ID2D1PathGeometry> dragArrowHead;
+  float dragArrowKey[5] = {-1.0f, -1.0f, -1.0f, -1.0f, -1.0f};
 };
 
 App g;
+
+// Single definition of "the icon is over the folder", shared by the folder
+// highlight ring and the drop handler. Uses the rendered pose (clamped and
+// magnet-blended), not the raw pointer position — the folder glow and the
+// drop must always agree.
+bool drag_icon_over_folder() {
+  if (!g.dragRectsReady) return false;
+  const float cx = g.dragDispX != 0.0f ? g.dragDispX : g.dragHomeX;
+  const float cy = g.dragDispY != 0.0f ? g.dragDispY : g.dragHomeY;
+  const D2D1_RECT_F& r = g.dragFolderRect;
+  return cx >= r.left && cx <= r.right && cy >= r.top && cy <= r.bottom;
+}
 
 // ---------------------------------------------------------------------------
 // Small helpers
@@ -389,6 +488,13 @@ std::wstring optional_key_fallback(uint32_t id) {
       {keys::kCommonLanguage, L"Language"},
       {keys::kFinishUpdate, L"Check for updates"},
       {keys::kFinishUpdateShort, L"Updates"},
+      {keys::kPkgIntroduction, L"Introduction"},
+      {keys::kPkgLicense, L"License"},
+      {keys::kPkgDestination, L"Destination"},
+      {keys::kPkgInstallType, L"Installation Type"},
+      {keys::kPkgInstall, L"Install"},
+      {keys::kPkgSummary, L"Summary"},
+      {keys::kDragHint, L"Drag here to install"},
   };
   for (const auto& [key, text] : fallbacks) {
     if (id == string_id(key)) return text;
@@ -568,8 +674,15 @@ void apply_dwm() {
   int backdrop = kBackdropNone;
   HRESULT backdrop_hr = S_OK;
   if (g.micaSupported) {
-    if (g.useMica && g.active) {
-      backdrop = g.theme.backdrop == 3 ? kBackdropAcrylic : kBackdropMica;
+    // Material axis: frosted asks for acrylic, ink/flat/paper force opaque.
+    const bool opaque_material = g.theme.design_material == 1 ||
+                                 g.theme.design_material == 3 ||
+                                 g.theme.design_material == 5 ||
+                                 g.theme.design_material >= 7;
+    if (g.useMica && g.active && !opaque_material) {
+      backdrop = (g.theme.backdrop == 3 || g.theme.design_material == 4)
+                     ? kBackdropAcrylic
+                     : kBackdropMica;
     }
     backdrop_hr = DwmSetWindowAttribute(g.hwnd, kDwmSystemBackdropType, &backdrop, sizeof(backdrop));
   }
@@ -596,11 +709,13 @@ HRESULT make_format(const wchar_t* family, DWRITE_FONT_WEIGHT weight, float size
   return S_OK;
 }
 
+std::wstring theme_family_name() {
+  if (!g.theme.family.empty()) return utf8_to_wide(g.theme.family);
+  return g.build >= 22000 ? L"Segoe UI Variable Display" : L"Segoe UI";
+}
+
 HRESULT create_formats() {
-  std::wstring chosen = g.theme.family.empty()
-                            ? (g.build >= 22000 ? std::wstring(L"Segoe UI Variable Display")
-                                                : std::wstring(L"Segoe UI"))
-                            : utf8_to_wide(g.theme.family);
+  std::wstring chosen = theme_family_name();
   const wchar_t* family = chosen.c_str();
 
   const float display = g.theme.display_scale <= 0.0f ? 1.0f : g.theme.display_scale;
@@ -632,20 +747,30 @@ HRESULT create_formats() {
   if (FAILED(hr = make_format(family, displayWeight, g.theme.type_percent * display,
                               DWRITE_TEXT_ALIGNMENT_CENTER, g.percentFmt.GetAddressOf())))
     return hr;
-  if (FAILED(hr = make_format(L"Segoe MDL2 Assets", DWRITE_FONT_WEIGHT_NORMAL, 10.0f,
-                              DWRITE_TEXT_ALIGNMENT_CENTER, g.glyphFmt.GetAddressOf())))
-    return hr;
-  if (FAILED(hr = make_format(L"Segoe MDL2 Assets", DWRITE_FONT_WEIGHT_NORMAL, 16.0f,
-                              DWRITE_TEXT_ALIGNMENT_CENTER, g.iconFmt.GetAddressOf())))
-    return hr;
   if (FAILED(hr = make_format(family, DWRITE_FONT_WEIGHT_BOLD, g.theme.type_logo * display,
                               DWRITE_TEXT_ALIGNMENT_CENTER, g.logoFmt.GetAddressOf())))
     return hr;
-  if (FAILED(hr = make_format(family, bodyWeight,
-                              std::max(10.0f, g.theme.type_caption * body * 0.92f),
-                              DWRITE_TEXT_ALIGNMENT_LEADING, g.licenseFmt.GetAddressOf())))
-    return hr;
+  // glyphFmt (checkbox checkmarks) and licenseFmt (license scene) are
+  // created lazily by ensure_*_format() at their first draw, keeping niche
+  // formats off the first-frame path. The old 16pt MDL2 icon format was
+  // created here but never drawn anywhere, so it is gone entirely.
   return S_OK;
+}
+
+bool ensure_glyph_format() {
+  if (g.glyphFmt) return true;
+  return SUCCEEDED(make_format(L"Segoe MDL2 Assets", DWRITE_FONT_WEIGHT_NORMAL, 10.0f,
+                               DWRITE_TEXT_ALIGNMENT_CENTER, g.glyphFmt.GetAddressOf()));
+}
+
+bool ensure_license_format() {
+  if (g.licenseFmt) return true;
+  const std::wstring family = theme_family_name();
+  const float body = g.theme.body_scale <= 0.0f ? 1.0f : g.theme.body_scale;
+  const auto bodyWeight = static_cast<DWRITE_FONT_WEIGHT>(g.theme.weight_body);
+  return SUCCEEDED(make_format(family.c_str(), bodyWeight,
+                               std::max(10.0f, g.theme.type_caption * body * 0.92f),
+                               DWRITE_TEXT_ALIGNMENT_LEADING, g.licenseFmt.GetAddressOf()));
 }
 
 // ---------------------------------------------------------------------------
@@ -786,6 +911,7 @@ void draw_checkbox(float x, float y, bool checked) {
       D2D1::RoundedRect(D2D1::RectF(x, y, x + box, y + box), 5.0f, 5.0f);
   if (checked) {
     g.rt->FillRoundedRectangle(rect, g.accentBrush.Get());
+    ensure_glyph_format();
     draw_text(L"\xE73E", g.glyphFmt.Get(), D2D1::RectF(x, y, x + box, y + box),
               g.onAccentBrush.Get(), true, true);
   } else {
@@ -812,8 +938,49 @@ void draw_button(const D2D1_RECT_F& full_rect, const std::wstring& label, bool p
     draw_text(label, g.buttonFmt.Get(), rect, g.mutedBrush.Get(), true, true);
     return;
   }
+  const int mat = g.theme.design_material;
+  // Aqua push buttons (HIG + Safari 3.2.3 sampled ramps): only the default
+  // button carries the blue ramp and pulses; every other button is a clear
+  // translucent button with a 1 px etched dark rim.
+  if (mat == 7 && !g.hc && g.aquaClear && g.aquaBlue) {
+    ID2D1LinearGradientBrush* ramp = primary ? g.aquaBlue.Get() : g.aquaClear.Get();
+    ramp->SetStartPoint(D2D1::Point2F(0.0f, rect.top));
+    ramp->SetEndPoint(D2D1::Point2F(0.0f, rect.bottom));
+    g.rt->FillRoundedRectangle(rr, ramp);
+    g.rt->DrawRoundedRectangle(rr, primary ? g.aquaBlueEdge.Get() : g.aquaEdge.Get(), 1.0f);
+    // Inner gloss hairline along the top edge (sampled from button_clear.png).
+    g.rt->DrawLine(D2D1::Point2F(rect.left + radius, rect.top + 1.5f),
+                   D2D1::Point2F(rect.right - radius, rect.top + 1.5f),
+                   g.y2kEdge.Get(), 1.0f);
+    if (primary && g.aquaPulse && !g.reduced && !g.snapshotMode) {
+      const float pulse = 0.08f + 0.07f * (0.5f + 0.5f * std::sin(now_ms() / 480.0));
+      g.aquaPulse->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, pulse));
+      g.rt->FillRoundedRectangle(rr, g.aquaPulse.Get());
+    }
+    draw_text(label, g.buttonFmt.Get(), rect,
+              primary ? (g.aquaInk ? g.aquaInk.Get() : g.onAccentBrush.Get())
+                      : g.textBrush.Get(), true, true);
+    return;
+  }
+  const bool gel = !g.hc && (mat == 7 || mat == 8 || mat == 9 || mat == 12);
+  // Gel buttons reuse the cached accent gradient, re-aimed at this button's
+  // bounds (D2D gradient coordinates are render-target space, not normalized).
+  if (gel && primary && g.tileBrush) {
+    g.tileBrush->SetStartPoint(D2D1::Point2F(0.0f, rect.top));
+    g.tileBrush->SetEndPoint(D2D1::Point2F(0.0f, rect.bottom));
+  }
   if (primary) {
-    g.rt->FillRoundedRectangle(rr, g.accentBrush.Get());
+    g.rt->FillRoundedRectangle(rr, gel && g.tileBrush ? static_cast<ID2D1Brush*>(g.tileBrush.Get())
+                                                      : g.accentBrush.Get());
+    if (gel && g.y2kSheen) {
+      // Gel button: bright upper specular half + glass rim.
+      const D2D1_ROUNDED_RECT top = D2D1::RoundedRect(
+          D2D1::RectF(rect.left + 2.0f, rect.top + 1.5f, rect.right - 2.0f,
+                      rect.top + (rect.bottom - rect.top) * 0.48f),
+          std::max(1.0f, radius - 2.0f), std::max(1.0f, radius - 2.0f));
+      g.rt->FillRoundedRectangle(top, g.y2kSheen.Get());
+      g.rt->DrawRoundedRectangle(rr, g.y2kEdge.Get(), 1.0f);
+    }
     if (hov > 0.01f) {
       ComPtr<ID2D1SolidColorBrush> b;
       const float a = g.hc ? 0.0f : (g.dark ? 0.12f : 0.06f) * hov;
@@ -864,6 +1031,34 @@ void discard_device() {
   g.glowAccent.Reset();
   g.glowCool.Reset();
   g.panelSpot.Reset();
+  g.dragFolderBack.Reset();
+  g.dragFolderFront.Reset();
+  g.dragBadgeGlyph.Reset();
+  g.dragBadgeFill.Reset();
+  g.dragShadow.Reset();
+  g.dragRing.Reset();
+  g.dragDashStroke.Reset();
+  g.dragShaft.Reset();
+  g.dragArrowPath.Reset();
+  g.dragArrowHead.Reset();
+  g.dragArrowKey[0] = -1.0f;
+  g.frostSheen.Reset();
+  g.y2kSheen.Reset();
+  g.y2kEdge.Reset();
+  g.y2kDarkEdge.Reset();
+  g.y2kScan.Reset();
+  g.y2kRailMuted.Reset();
+  g.y2kRail.Reset();
+  g.y2kMetal.Reset();
+  g.y2kHolo.Reset();
+  g.aquaClear.Reset();
+  g.aquaBlue.Reset();
+  g.aquaEdge.Reset();
+  g.aquaBlueEdge.Reset();
+  g.aquaPulse.Reset();
+  g.aquaChrome.Reset();
+  g.aquaAmber.Reset();
+  g.aquaInk.Reset();
   g.captionIcon.Reset();
   g.captionIconDip = 0.0f;
   g.brandIconBitmap.Reset();
@@ -1111,6 +1306,58 @@ UINT fit_window_metrics(UINT os_dpi, HMONITOR monitor, UINT logical_w, UINT logi
   return eff;
 }
 
+// Drag brushes + dash stroke, created once per device (and on first drag
+// render). Colours are fixed poster colours; the ring brush tracks
+// dragAttract alpha and is recoloured in place each frame it is used.
+bool ensure_drag_brushes() {
+  if (!g.rt) return false;
+  if (!g.dragShadow) {
+    if (FAILED(g.rt->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.22f),
+                                           g.dragShadow.GetAddressOf())))
+      return false;
+  }
+  if (!g.hc) {
+    if (!g.dragFolderBack &&
+        FAILED(g.rt->CreateSolidColorBrush(D2D1::ColorF(0.42f, 0.68f, 0.96f, 1.0f),
+                                           g.dragFolderBack.GetAddressOf())))
+      return false;
+    if (!g.dragFolderFront &&
+        FAILED(g.rt->CreateSolidColorBrush(D2D1::ColorF(0.62f, 0.79f, 1.0f, 1.0f),
+                                           g.dragFolderFront.GetAddressOf())))
+      return false;
+    if (!g.dragBadgeGlyph &&
+        FAILED(g.rt->CreateSolidColorBrush(D2D1::ColorF(0.16f, 0.16f, 0.18f, 1.0f),
+                                           g.dragBadgeGlyph.GetAddressOf())))
+      return false;
+    if (!g.dragBadgeFill &&
+        FAILED(g.rt->CreateSolidColorBrush(D2D1::ColorF(0.96f, 0.96f, 0.97f, 1.0f),
+                                           g.dragBadgeFill.GetAddressOf())))
+      return false;
+    if (!g.dragRing &&
+        FAILED(g.rt->CreateSolidColorBrush(g.pal.accent, g.dragRing.GetAddressOf())))
+      return false;
+  }
+  if (!g.dragDashStroke && g.d2d) {
+    const float dashes[] = {10.0f, 7.0f};
+    const D2D1_STROKE_STYLE_PROPERTIES props =
+        D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
+                                    D2D1_CAP_STYLE_ROUND, D2D1_LINE_JOIN_ROUND, 10.0f,
+                                    D2D1_DASH_STYLE_CUSTOM, 0.0f);
+    if (FAILED(g.d2d->CreateStrokeStyle(props, dashes, 2, g.dragDashStroke.GetAddressOf())))
+      return false;
+  }
+  // Faint solid shaft under the flow dashes: the moving dashes ride ON a
+  // continuous line, so shaft, dashes, and head read as one connected
+  // arrow at every dash phase (the dashes alone periodically end mid-air
+  // and read as a floating detached segment). Colour is recoloured in
+  // place per frame from the active arrow brush, like dragRing.
+  if (!g.dragShaft) {
+    if (FAILED(g.rt->CreateSolidColorBrush(g.pal.accent, g.dragShaft.GetAddressOf())))
+      return false;
+  }
+  return true;
+}
+
 HRESULT create_device() {
   if (!g.rt) {
     if (!g.hwnd) return E_FAIL;
@@ -1136,6 +1383,8 @@ HRESULT create_device() {
   if (FAILED(hr = g.rt->CreateSolidColorBrush(g.pal.muted, g.mutedBrush.GetAddressOf()))) return hr;
   if (FAILED(hr = g.rt->CreateSolidColorBrush(g.pal.accent, g.accentBrush.GetAddressOf()))) return hr;
   if (FAILED(hr = g.rt->CreateSolidColorBrush(g.pal.border, g.borderBrush.GetAddressOf()))) return hr;
+  if (FAILED(hr = g.rt->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.22f),
+                                             g.frostSheen.GetAddressOf()))) return hr;
   if (FAILED(hr = g.rt->CreateSolidColorBrush(g.pal.surface, g.surfaceBrush.GetAddressOf()))) return hr;
   if (FAILED(hr = g.rt->CreateSolidColorBrush(g.pal.surfaceAlt, g.surfaceAltBrush.GetAddressOf())))
     return hr;
@@ -1179,7 +1428,88 @@ HRESULT create_device() {
         with_alpha(mix_color(g.pal.accent, D2D1::ColorF(0.0f, 0.0f, 0.0f, 1.0f), 0.14f),
                    g.pal.accent.a);
     if (FAILED(hr = create_linear(tile_top, tile_bottom, g.tileBrush))) return hr;
+    // Y2K material brushes, cached once so no gradient objects are built per frame.
+    if (FAILED(hr = g.rt->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.22f),
+                                                g.y2kSheen.GetAddressOf()))) return hr;
+    if (FAILED(hr = g.rt->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.68f),
+                                                g.y2kEdge.GetAddressOf()))) return hr;
+    if (FAILED(hr = g.rt->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.26f),
+                                                g.y2kDarkEdge.GetAddressOf()))) return hr;
+    if (FAILED(hr = g.rt->CreateSolidColorBrush(with_alpha(g.pal.border, 0.16f),
+                                                g.y2kScan.GetAddressOf()))) return hr;
+    if (FAILED(hr = g.rt->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.72f),
+                                                g.y2kRailMuted.GetAddressOf()))) return hr;
+    // Aqua push-button ramps sampled from Safari 3.2.3's ArtFile (see
+    // safariresearch/site/aqua.css): the dip at 41% is what reads as gloss.
+    const auto make_stops = [&](const D2D1_GRADIENT_STOP* stops, uint32_t count,
+                                ComPtr<ID2D1LinearGradientBrush>& out) -> HRESULT {
+      ComPtr<ID2D1GradientStopCollection> col;
+      HRESULT h = g.rt->CreateGradientStopCollection(stops, count, col.GetAddressOf());
+      if (FAILED(h)) return h;
+      return g.rt->CreateLinearGradientBrush(
+          D2D1::LinearGradientBrushProperties(D2D1::Point2F(0.0f, 0.0f),
+                                              D2D1::Point2F(0.0f, 1.0f)),
+          col.Get(), out.GetAddressOf());
+    };
+    const D2D1_GRADIENT_STOP clear_stops[] = {
+        {0.00f, D2D1::ColorF(0xFFFFFF)}, {0.18f, D2D1::ColorF(0xF2F1F2)},
+        {0.41f, D2D1::ColorF(0xE1E1E1)}, {0.50f, D2D1::ColorF(0xE5E5E5)},
+        {0.65f, D2D1::ColorF(0xEDEDED)}, {0.82f, D2D1::ColorF(0xFCFCFC)},
+        {1.00f, D2D1::ColorF(0xFFFFFF)}};
+    const D2D1_GRADIENT_STOP blue_stops[] = {
+        {0.00f, D2D1::ColorF(0xCBE4FD)}, {0.35f, D2D1::ColorF(0xA6CFF8)},
+        {0.41f, D2D1::ColorF(0x7AB6F3)}, {0.50f, D2D1::ColorF(0x84BFF9)},
+        {0.82f, D2D1::ColorF(0xAADCFF)}, {1.00f, D2D1::ColorF(0xDBFFFF)}};
+    if (FAILED(hr = make_stops(clear_stops, 7, g.aquaClear))) return hr;
+    if (FAILED(hr = make_stops(blue_stops, 6, g.aquaBlue))) return hr;
+    if (FAILED(hr = g.rt->CreateSolidColorBrush(D2D1::ColorF(0x494949),
+                                                g.aquaEdge.GetAddressOf()))) return hr;
+    if (FAILED(hr = g.rt->CreateSolidColorBrush(D2D1::ColorF(0x171683),
+                                                g.aquaBlueEdge.GetAddressOf()))) return hr;
+    if (FAILED(hr = g.rt->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.0f),
+                                                g.aquaPulse.GetAddressOf()))) return hr;
+    const D2D1_GRADIENT_STOP chrome_stops[] = {
+        {0.00f, D2D1::ColorF(0xEDEDED)}, {0.46f, D2D1::ColorF(0xD6D6D6)},
+        {0.54f, D2D1::ColorF(0xC4C4C4)}, {1.00f, D2D1::ColorF(0xCFCFCF)}};
+    if (FAILED(hr = make_stops(chrome_stops, 4, g.aquaChrome))) return hr;
+    if (FAILED(hr = g.rt->CreateSolidColorBrush(D2D1::ColorF(0xF0B93F),
+                                                g.aquaAmber.GetAddressOf()))) return hr;
+    if (FAILED(hr = g.rt->CreateSolidColorBrush(D2D1::ColorF(0x0B2554),
+                                                g.aquaInk.GetAddressOf()))) return hr;
+    const D2D1_COLOR_F rail_top =
+        mix_color(g.pal.accent, D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), 0.22f);
+    const D2D1_COLOR_F rail_bottom =
+        mix_color(g.pal.accent, D2D1::ColorF(0.0f, 0.0f, 0.0f, 1.0f), 0.28f);
+    if (FAILED(hr = create_linear(rail_top, rail_bottom, g.y2kRail))) return hr;
+    D2D1_GRADIENT_STOP metal_stops[4]{};
+    const D2D1_COLOR_F metal_hi = mix_color(g.pal.surfaceAlt,
+                                            D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), 0.65f);
+    const D2D1_COLOR_F metal_lo = mix_color(g.pal.surfaceAlt,
+                                            D2D1::ColorF(0.0f, 0.0f, 0.0f, 1.0f), 0.22f);
+    metal_stops[0] = {0.0f, metal_hi};
+    metal_stops[1] = {0.32f, g.pal.surface};
+    metal_stops[2] = {0.62f, g.pal.surfaceAlt};
+    metal_stops[3] = {1.0f, metal_lo};
+    ComPtr<ID2D1GradientStopCollection> metal_stops_col;
+    if (FAILED(hr = g.rt->CreateGradientStopCollection(metal_stops, 4,
+                                                        metal_stops_col.GetAddressOf()))) return hr;
+    if (FAILED(hr = g.rt->CreateLinearGradientBrush(
+                        D2D1::LinearGradientBrushProperties(D2D1::Point2F(0.0f, 0.0f),
+                                                            D2D1::Point2F(0.0f, 1.0f)),
+                        metal_stops_col.Get(), g.y2kMetal.GetAddressOf()))) return hr;
+    D2D1_GRADIENT_STOP holo_stops[3]{};
+    holo_stops[0] = {0.0f, with_alpha(g.pal.accent, 0.22f)};
+    holo_stops[1] = {0.5f, with_alpha(g.pal.cool, 0.16f)};
+    holo_stops[2] = {1.0f, with_alpha(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), 0.32f)};
+    ComPtr<ID2D1GradientStopCollection> holo_col;
+    if (FAILED(hr = g.rt->CreateGradientStopCollection(holo_stops, 3,
+                                                        holo_col.GetAddressOf()))) return hr;
+    if (FAILED(hr = g.rt->CreateLinearGradientBrush(
+                        D2D1::LinearGradientBrushProperties(D2D1::Point2F(0.0f, 0.0f),
+                                                            D2D1::Point2F(1.0f, 1.0f)),
+                        holo_col.Get(), g.y2kHolo.GetAddressOf()))) return hr;
   }
+  ensure_drag_brushes();
   load_caption_icon();
   load_brand_icon();
   // Branding images are decoded once after the first frame so their decode
@@ -1200,7 +1530,13 @@ struct Layout {
   bool centered = false;
   bool has_panel = false;
   D2D1_RECT_F panel{};
+  bool has_rail = false;
+  D2D1_RECT_F rail{};
 };
+
+bool point_in_rect(float x, float y, const D2D1_RECT_F& r) {
+  return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+}
 
 Layout scene_layout(const Scene& s) {
   const auto panel_rect = [&]() {
@@ -1209,7 +1545,79 @@ Layout scene_layout(const Scene& s) {
     return D2D1::RectF(g.width - kMargin - kPanelWidth, top, g.width - kMargin, top + ph);
   };
   Layout l;
-  if (s.layout == kLayoutCentered) {
+  if (s.id == kSceneDrag) {
+    // Drag scene: compact top so the icon/folder tiles fit above the footer.
+    l.centered = true;
+    l.width = std::min(600.0f, g.width - 160.0f);
+    l.left = (g.width - l.width) * 0.5f;
+    l.top = g.height < 560.0f ? 60.0f : 132.0f;
+  } else if (g.theme.design_composition != 0) {
+    // Composition axis (design-system override, applied before per-scene
+    // layout so the whole install tells one visual story).
+    switch (g.theme.design_composition) {
+      case 1:  // editorial: wide left-aligned column, hairline rules, no card
+        l.centered = false;
+        l.has_panel = false;
+        l.left = kMargin * 2.0f;
+        l.width = g.width - 4.0f * kMargin;
+        l.top = 76.0f;
+        break;
+      case 2: {  // floating-card: one centered elevated card
+        const float cw = std::min(460.0f, g.width - 2.0f * kMargin);
+        l.centered = true;
+        l.has_panel = true;
+        l.panel = D2D1::RectF((g.width - cw) * 0.5f, 56.0f, (g.width + cw) * 0.5f,
+                              g.height - kFooterHeight - 16.0f);
+        l.left = l.panel.left + 36.0f;
+        l.width = cw - 72.0f;
+        l.top = l.panel.top + 32.0f;
+        break;
+      }
+      case 3:  // band: full-width top hero band, content below
+        l.centered = false;
+        l.has_panel = false;
+        l.left = kMargin * 2.0f;
+        l.width = g.width - 4.0f * kMargin;
+        l.top = g.height * 0.42f;
+        break;
+      case 4: {  // luna-rail: XP-style gradient task pane + content
+        const float rail_w =
+            std::min(196.0f, std::max(150.0f, (g.width - 2.0f * kMargin) * 0.30f));
+        l.rail = D2D1::RectF(0.0f, kCaptionHeight, rail_w,
+                             g.height - kFooterHeight);
+        l.has_rail = true;
+        l.has_panel = false;
+        l.left = rail_w + 30.0f;
+        l.width = g.width - kMargin - l.left;
+        l.top = 84.0f;
+        break;
+      }
+      case 5:  // aqua-sheet: the whole window is the sheet (HIG 20-24px margins)
+        l.centered = false;
+        l.has_panel = false;
+        l.left = 44.0f;
+        l.width = g.width - 88.0f;
+        l.top = 128.0f;  // below the unified title + toolbar band
+        break;
+      case 6:  // candy-shell: centered content inside a translucent rounded shell
+        l.centered = true;
+        l.has_panel = false;
+        l.width = std::min(520.0f, g.width - 160.0f);
+        l.left = (g.width - l.width) * 0.5f;
+        l.top = 132.0f;
+        break;
+      default: break;
+    }
+  } else if (s.layout == kLayoutRail) {
+    const float rail_w =
+        std::min(190.0f, std::max(138.0f, (g.width - 2.0f * kMargin) * 0.28f));
+    l.rail = D2D1::RectF(kMargin - 16.0f, 48.0f, kMargin - 16.0f + rail_w,
+                         g.height - kFooterHeight - 8.0f);
+    l.has_rail = true;
+    l.left = l.rail.right + 32.0f;
+    l.width = g.width - kMargin - l.left;
+    l.top = 84.0f;
+  } else if (s.layout == kLayoutCentered) {
     l.centered = true;
     l.width = std::min(600.0f, g.width - 160.0f);
     l.left = (g.width - l.width) * 0.5f;
@@ -1275,7 +1683,150 @@ void render_background() {
     }
   }
 
-  const float radius = g.theme.corner == 0 ? 0.0f : g.theme.radius_card;
+  // Band composition: a full-width tinted hero band across the top third.
+  if (g.theme.design_composition == 3 && !g.hc && g.surfaceAltBrush) {
+    g.rt->FillRectangle(D2D1::RectF(0.0f, kCaptionHeight, size.width, size.height * 0.42f),
+                        g.surfaceAltBrush.Get());
+    g.rt->DrawLine(D2D1::Point2F(0.0f, size.height * 0.42f),
+                   D2D1::Point2F(size.width, size.height * 0.42f), g.borderBrush.Get(), 1.0f);
+  }
+
+  // Material axis: surface treatment that makes a design feel authored,
+  // not just recoloured.
+  if (!g.hc) {
+    switch (g.theme.design_material) {
+      case 3:  // paper: matte inset hairline frame
+        g.rt->DrawRectangle(D2D1::RectF(8.0f, kCaptionHeight + 6.0f,
+                                        size.width - 8.0f, size.height - 8.0f),
+                            g.borderBrush.Get(), 1.0f);
+        break;
+      case 4:  // frosted: fine specular top edge
+        if (g.frostSheen) {
+          g.rt->DrawLine(D2D1::Point2F(12.0f, kCaptionHeight + 1.0f),
+                         D2D1::Point2F(size.width - 12.0f, kCaptionHeight + 1.0f),
+                         g.frostSheen.Get(), 1.0f);
+        }
+        break;
+      case 5:  // ink: crisp dark hairline frame, square corners
+        g.rt->DrawRectangle(D2D1::RectF(4.0f, kCaptionHeight + 4.0f,
+                                        size.width - 4.0f, size.height - 4.0f),
+                            g.borderBrush.Get(), 2.0f);
+        break;
+      // Y2K materials: authentic surface grammar, cached brushes only.
+      case 7: {  // aqua: unified pinstripe titlebar + brushed toolbar + etched rules
+        if (g.aquaChrome && g.y2kMetal && g.y2kScan) {
+          // Titlebar: 1px alternating pinstripes over the sampled chrome ramp.
+          g.aquaChrome->SetStartPoint(D2D1::Point2F(0.0f, 0.0f));
+          g.aquaChrome->SetEndPoint(D2D1::Point2F(0.0f, kCaptionHeight));
+          g.rt->FillRectangle(D2D1::RectF(0.0f, 0.0f, size.width, kCaptionHeight),
+                              g.aquaChrome.Get());
+          for (float y = 1.0f; y < kCaptionHeight; y += 2.0f) {
+            g.rt->DrawLine(D2D1::Point2F(0.0f, y), D2D1::Point2F(size.width, y),
+                           g.y2kScan.Get(), 1.0f);
+          }
+          // Unified toolbar band (38 px, sampled chrome #D8D8D8 -> #969696).
+          const float bar_bottom = kCaptionHeight + 38.0f;
+          g.y2kMetal->SetStartPoint(D2D1::Point2F(0.0f, kCaptionHeight));
+          g.y2kMetal->SetEndPoint(D2D1::Point2F(0.0f, bar_bottom));
+          if (g.theme.design_composition == 5) {
+            g.rt->FillRectangle(D2D1::RectF(0.0f, kCaptionHeight, size.width, bar_bottom),
+                                g.y2kMetal.Get());
+            g.rt->DrawLine(D2D1::Point2F(0.0f, bar_bottom), D2D1::Point2F(size.width, bar_bottom),
+                           g.aquaEdge.Get(), 1.0f);
+            g.rt->DrawLine(D2D1::Point2F(0.0f, bar_bottom + 1.0f),
+                           D2D1::Point2F(size.width, bar_bottom + 1.0f),
+                           g.y2kEdge.Get(), 1.0f);
+          }
+          // Etched 1px separation above the footer (light above, shadow below).
+          const float fy = size.height - kFooterHeight;
+          g.rt->DrawLine(D2D1::Point2F(0.0f, fy), D2D1::Point2F(size.width, fy),
+                         g.aquaEdge.Get(), 1.0f);
+          g.rt->DrawLine(D2D1::Point2F(0.0f, fy + 1.0f), D2D1::Point2F(size.width, fy + 1.0f),
+                         g.y2kEdge.Get(), 1.0f);
+        }
+        break;
+      }
+      case 8:  // luna: XP blue gradient caption band + bright edge
+        if (g.y2kRail) {
+          g.y2kRail->SetStartPoint(D2D1::Point2F(0.0f, 0.0f));
+          g.y2kRail->SetEndPoint(D2D1::Point2F(0.0f, kCaptionHeight));
+          g.rt->FillRectangle(D2D1::RectF(0.0f, 0.0f, size.width, kCaptionHeight),
+                              g.y2kRail.Get());
+          g.rt->DrawLine(D2D1::Point2F(0.0f, kCaptionHeight - 1.0f),
+                         D2D1::Point2F(size.width, kCaptionHeight - 1.0f),
+                         g.y2kEdge.Get(), 1.0f);
+        }
+        break;
+      case 9: {  // candy: iMac G3 translucent shell, concentric halo, specular bezel
+        if (g.panelSpot && g.y2kEdge) {
+          g.panelSpot->SetCenter(D2D1::Point2F(size.width * 0.5f, size.height * 0.42f));
+          g.panelSpot->SetRadiusX(size.width * 0.48f);
+          g.panelSpot->SetRadiusY(size.height * 0.42f);
+          g.rt->FillRectangle(D2D1::RectF(0.0f, kCaptionHeight, size.width, size.height),
+                              g.panelSpot.Get());
+          // Three nested translucent shell rims (the Bondi iMac halo look).
+          for (int i = 0; i < 3; ++i) {
+            const float inset = 8.0f + i * 10.0f;
+            const float r = std::max(8.0f, g.theme.radius_card - i * 3.0f);
+            const D2D1_ROUNDED_RECT ring = D2D1::RoundedRect(
+                D2D1::RectF(inset, kCaptionHeight + inset * 0.6f,
+                            size.width - inset, size.height - inset), r, r);
+            g.rt->DrawRoundedRectangle(ring, i == 0 ? g.y2kEdge.Get() : g.y2kScan.Get(),
+                                       i == 0 ? 2.0f : 1.0f);
+          }
+          g.rt->DrawLine(D2D1::Point2F(20.0f, kCaptionHeight + 2.0f),
+                         D2D1::Point2F(size.width - 20.0f, kCaptionHeight + 2.0f),
+                         g.y2kEdge.Get(), 2.0f);
+        }
+        break;
+      }
+      case 10:  // chrome: brushed metal + bevelled frame
+        if (g.y2kMetal && g.y2kEdge && g.y2kDarkEdge) {
+          g.y2kMetal->SetStartPoint(D2D1::Point2F(0.0f, kCaptionHeight));
+          g.y2kMetal->SetEndPoint(D2D1::Point2F(0.0f, size.height));
+          g.rt->FillRectangle(D2D1::RectF(0.0f, kCaptionHeight, size.width, size.height),
+                              g.y2kMetal.Get());
+          g.rt->DrawLine(D2D1::Point2F(1.0f, kCaptionHeight + 1.0f),
+                         D2D1::Point2F(size.width - 2.0f, kCaptionHeight + 1.0f),
+                         g.y2kEdge.Get(), 1.0f);
+          g.rt->DrawLine(D2D1::Point2F(1.0f, kCaptionHeight + 1.0f),
+                         D2D1::Point2F(1.0f, size.height - 2.0f), g.y2kEdge.Get(), 1.0f);
+          g.rt->DrawLine(D2D1::Point2F(1.0f, size.height - 2.0f),
+                         D2D1::Point2F(size.width - 2.0f, size.height - 2.0f),
+                         g.y2kDarkEdge.Get(), 1.0f);
+        }
+        break;
+      case 11: {  // cyber: wireframe grid, scanlines, neon accent rule
+        if (g.y2kScan && g.accentBrush) {
+          for (float x = 24.0f; x < size.width; x += 24.0f) {
+            g.rt->DrawLine(D2D1::Point2F(x, kCaptionHeight),
+                           D2D1::Point2F(x, size.height), g.y2kScan.Get(), 1.0f);
+          }
+          for (float y = kCaptionHeight + 24.0f; y < size.height; y += 24.0f) {
+            g.rt->DrawLine(D2D1::Point2F(0.0f, y), D2D1::Point2F(size.width, y),
+                           g.y2kScan.Get(), 1.0f);
+          }
+          g.rt->DrawLine(D2D1::Point2F(0.0f, kCaptionHeight + 1.0f),
+                         D2D1::Point2F(size.width, kCaptionHeight + 1.0f),
+                         g.accentBrush.Get(), 1.0f);
+        }
+        break;
+      }
+      case 12:  // sticker: iridescent diagonal wash
+        if (g.y2kHolo) {
+          g.y2kHolo->SetStartPoint(D2D1::Point2F(0.0f, kCaptionHeight));
+          g.y2kHolo->SetEndPoint(D2D1::Point2F(size.width, size.height));
+          g.rt->FillRectangle(D2D1::RectF(0.0f, kCaptionHeight, size.width, size.height),
+                              g.y2kHolo.Get());
+        }
+        break;
+      default: break;
+    }
+  }
+
+  const float radius = (g.theme.corner == 0 || g.theme.design_material == 5)
+                           ? 0.0f
+                           : g.theme.radius_card;
   const D2D1_ROUNDED_RECT frame = D2D1::RoundedRect(
       D2D1::RectF(0.5f, 0.5f, size.width - 0.5f, size.height - 0.5f), radius, radius);
   g.rt->DrawRoundedRectangle(frame, g.borderBrush.Get(), 1.0f);
@@ -1319,6 +1870,7 @@ void draw_panel_spot(const D2D1_RECT_F& panel, float radius, float cx, float cy,
 }
 
 std::wstring scope_label() {
+  if (g.cachedScopeLocale == static_cast<int>(g.locale_index)) return g.cachedScopeLabel;
   uint16_t scope = g.plan.meta.scope;
   if (g.uninstall) scope = g.data.scope;
   // English fallbacks keep plans from older writers readable.
@@ -1326,32 +1878,49 @@ std::wstring scope_label() {
                                                         : keys::kScopePerUser);
   if (text.empty()) text = scope == kScopeMachine ? L"Everyone on this PC \u00B7 admin needed"
                                                   : L"Just me \u00B7 no admin needed";
+  g.cachedScopeLabel = text;
+  g.cachedScopeLocale = static_cast<int>(g.locale_index);
   return text;
 }
 
 std::wstring install_summary() {
-  size_t files = 0;
-  size_t shortcuts = 0;
-  if (g.uninstall) {
-    // The uninstaller plan is synthetic (no payload ops); count what the
+  if (!g.summaryCountsReady) {
+    // The plan/journal never changes after load, so count once. The
+    // uninstaller plan is synthetic (no payload ops); count what the
     // journal will actually remove so the panel does not claim "0 files".
-    for (const JournalEntry& e : g.data.journal) {
-      if (e.kind == kJournalFile) ++files;
-      else if (e.kind == kJournalShortcut) ++shortcuts;
-    }
-  } else {
-    for (const Op& op : g.plan.ops) {
-      if (op.code == kOpWriteFile) ++files;
-      else if (op.code == kOpShortcut) {
-        if (op.option_id != 0) {
-          auto it = g.checks.find(op.option_id);
-          if (it == g.checks.end() || !it->second) continue;
+    g.summaryFiles = 0;
+    g.summaryShortcutsAlways = 0;
+    g.summaryShortcutsByOption.clear();
+    if (g.uninstall) {
+      for (const JournalEntry& e : g.data.journal) {
+        if (e.kind == kJournalFile) ++g.summaryFiles;
+        else if (e.kind == kJournalShortcut) ++g.summaryShortcutsAlways;
+      }
+    } else {
+      for (const Op& op : g.plan.ops) {
+        if (op.code == kOpWriteFile) {
+          ++g.summaryFiles;
+        } else if (op.code == kOpShortcut) {
+          if (op.option_id == 0) {
+            ++g.summaryShortcutsAlways;
+          } else {
+            bool found = false;
+            for (auto& entry : g.summaryShortcutsByOption) {
+              if (entry.first == op.option_id) { ++entry.second; found = true; break; }
+            }
+            if (!found) g.summaryShortcutsByOption.emplace_back(op.option_id, 1);
+          }
         }
-        ++shortcuts;
       }
     }
+    g.summaryCountsReady = true;
   }
-  return format(L"%u files  \u00B7  %u shortcut%s", static_cast<unsigned>(files),
+  size_t shortcuts = g.summaryShortcutsAlways;
+  for (const auto& entry : g.summaryShortcutsByOption) {
+    auto it = g.checks.find(entry.first);
+    if (it != g.checks.end() && it->second) shortcuts += entry.second;
+  }
+  return format(L"%u files  \u00B7  %u shortcut%s", static_cast<unsigned>(g.summaryFiles),
                  static_cast<unsigned>(shortcuts), shortcuts == 1 ? L"" : L"s");
 }
 
@@ -1400,9 +1969,13 @@ std::wstring progress_file_label(float max_width) {
 }
 
 std::wstring version_label() {
+  if (g.cachedVersionLocale == static_cast<int>(g.locale_index)) return g.cachedVersionLabel;
   std::wstring pattern = lookup_key(keys::kCommonVersion);
   if (pattern.empty()) pattern = L"Version {0}";
-  return replace_all(pattern, L"{0}", utf8_to_wide(g.plan.meta.version));
+  std::wstring text = replace_all(pattern, L"{0}", utf8_to_wide(g.plan.meta.version));
+  g.cachedVersionLabel = text;
+  g.cachedVersionLocale = static_cast<int>(g.locale_index);
+  return text;
 }
 
 std::wstring cancel_hint() {
@@ -1431,9 +2004,37 @@ void render_panel(const Layout& l, const Scene& s, bool has_progress) {
   (void)s;
   if (!l.has_panel) return;
   const float radius = g.theme.radius_card > 0.0f ? g.theme.radius_card : 16.0f;
+  // Soft-card / sticker materials: an offset contact shadow under the card.
+  if ((g.theme.design_material == 6 || g.theme.design_material == 12) && !g.hc &&
+      ensure_drag_brushes() && g.dragShadow) {
+    const float off = g.theme.design_material == 12 ? 6.0f : 2.0f;
+    const D2D1_ROUNDED_RECT shadow_rr = D2D1::RoundedRect(
+        D2D1::RectF(l.panel.left + off, l.panel.top + 8.0f,
+                    l.panel.right + off, l.panel.bottom + 12.0f),
+        radius, radius);
+    g.rt->FillRoundedRectangle(shadow_rr, g.dragShadow.Get());
+  }
   const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(l.panel, radius, radius);
-  g.rt->FillRoundedRectangle(rr, g.surfaceBrush.Get());
-  g.rt->DrawRoundedRectangle(rr, g.borderBrush.Get(), g.theme.card_border);
+  if (g.theme.design_composition == 1) {
+    // Editorial: no filled card; a single accent hairline under the heading.
+    g.rt->DrawLine(D2D1::Point2F(l.panel.left, l.panel.top + 4.0f),
+                   D2D1::Point2F(l.panel.left + 64.0f, l.panel.top + 4.0f),
+                   g.accentBrush.Get(), 2.0f);
+  } else {
+    g.rt->FillRoundedRectangle(rr, g.surfaceBrush.Get());
+    if (g.theme.design_material == 12 && !g.hc && g.y2kEdge) {
+      // Sticker: a thick bright die-cut border over the accent hairline.
+      g.rt->DrawRoundedRectangle(rr, g.y2kEdge.Get(), 4.0f);
+    } else if (g.theme.design_material == 9 && !g.hc && g.y2kEdge) {
+      // Candy shell: bright translucent glass rim.
+      g.rt->DrawRoundedRectangle(rr, g.y2kEdge.Get(), 2.0f);
+    } else {
+      g.rt->DrawRoundedRectangle(rr, g.borderBrush.Get(), g.theme.card_border);
+    }
+  }
+  // Floating-card is a single unified card: the scene's own elements fill it,
+  // so the split-layout panel summary must not be drawn on top of them.
+  if (g.theme.design_composition == 2) return;
 
   const float cx = (l.panel.left + l.panel.right) * 0.5f;
   if (has_progress) {
@@ -1686,6 +2287,709 @@ void draw_tooltip() {
             D2D1::RectF(x + 12.0f, y + 8.0f, x + 12.0f + tw, y + 8.0f + th), g.textBrush.Get());
 }
 
+// pkg style step rail: completed / current / upcoming steps derived from the
+// scenes the writer emitted (License and Customize only when present).
+void render_rail(const Layout& l, const Scene& s) {
+  if (!l.has_rail) return;
+  const float radius = g.theme.corner == 0 ? 0.0f : g.theme.radius_card;
+  const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(l.rail, radius, radius);
+  const bool luna = g.theme.design_composition == 4 && !g.hc && g.y2kRail;
+  if (luna) {
+    g.y2kRail->SetStartPoint(D2D1::Point2F(0.0f, l.rail.top));
+    g.y2kRail->SetEndPoint(D2D1::Point2F(0.0f, l.rail.bottom));
+  }
+  g.rt->FillRoundedRectangle(rr, luna ? static_cast<ID2D1Brush*>(g.y2kRail.Get())
+                                      : (g.hc ? g.surfaceBrush.Get() : g.surfaceAltBrush.Get()));
+  g.rt->DrawRoundedRectangle(rr, g.borderBrush.Get(), 1.0f);
+  struct Step {
+    uint16_t id;
+    const char* key;
+    const wchar_t* fallback;
+  };
+  const Step all[] = {
+      {kSceneWelcome, keys::kPkgIntroduction, L"Introduction"},
+      {kSceneLicense, keys::kPkgLicense, L"License"},
+      {kSceneOptions, keys::kPkgDestination, L"Destination"},
+      {kSceneCustomize, keys::kPkgInstallType, L"Installation Type"},
+      {kSceneProgress, keys::kPkgInstall, L"Install"},
+      {kSceneFinish, keys::kPkgSummary, L"Summary"},
+  };
+  std::vector<Step> steps;
+  for (const Step& step : all) {
+    if (g.plan.scene(step.id)) steps.push_back(step);
+  }
+  int current = -1;
+  for (size_t i = 0; i < steps.size(); ++i) {
+    if (steps[i].id == s.id) current = static_cast<int>(i);
+  }
+  if (current < 0) current = static_cast<int>(steps.size()) - 1;
+  const float cx = l.rail.left + 26.0f;
+  float cy = l.rail.top + 36.0f;
+  for (size_t i = 0; i < steps.size(); ++i) {
+    const int state = static_cast<int>(i) < current ? 0 : static_cast<int>(i) == current ? 1 : 2;
+    if (i > 0) {
+      g.rt->DrawLine(D2D1::Point2F(cx, cy - 26.0f), D2D1::Point2F(cx, cy - 11.0f),
+                     luna ? g.y2kRailMuted.Get() : g.mutedBrush.Get(), 1.0f);
+    }
+    ID2D1Brush* rail_ink = luna ? g.onAccentBrush.Get() : g.accentBrush.Get();
+    ID2D1Brush* rail_ring = luna ? g.y2kEdge.Get() : g.borderBrush.Get();
+    const D2D1_ELLIPSE dot{D2D1::Point2F(cx, cy), 9.0f, 9.0f};
+    if (state == 0) {
+      g.rt->FillEllipse(dot, rail_ink);
+      g.rt->DrawLine(D2D1::Point2F(cx - 4.0f, cy), D2D1::Point2F(cx - 1.0f, cy + 3.5f),
+                     g.onAccentBrush.Get(), 1.8f);
+      g.rt->DrawLine(D2D1::Point2F(cx - 1.0f, cy + 3.5f), D2D1::Point2F(cx + 4.5f, cy - 4.0f),
+                     g.onAccentBrush.Get(), 1.8f);
+    } else if (state == 1) {
+      g.rt->DrawEllipse(dot, rail_ink, 2.0f);
+      g.rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), 3.5f, 3.5f), rail_ink);
+    } else {
+      g.rt->DrawEllipse(dot, rail_ring, 1.0f);
+    }
+    const std::wstring label = optional_label(steps[i].key, steps[i].fallback);
+    draw_text(label, g.bodyFmt.Get(),
+              D2D1::RectF(cx + 18.0f, cy - 11.0f, l.rail.right - 12.0f, cy + 11.0f),
+              luna ? (state == 2 ? g.y2kRailMuted.Get() : g.onAccentBrush.Get())
+                   : (state == 2 ? g.mutedBrush.Get() : g.textBrush.Get()), false, true);
+    cy += 38.0f;
+  }
+}
+
+// Drag style, DMG poster canon (from real .dmg windows the user supplied:
+// Firefox, Skype, Helium, Beachball): the window is a branded poster, not a
+// form page — a full-bleed hero image (cover-fit behind everything; the
+// existing render_background hero pass does this) or, when the author ships
+// no hero, the theme's accent spotlight; a big product title at the top; two
+// large icons symmetric about the centre with labels beneath; an expressive
+// curved arrow drawn as part of the artwork; and one instruction line. The
+// folder carries the Finder alias badge. No wizard furniture, no footer
+// buttons. The app icon is the author's real icon (squircle-clipped) or the
+// accent tile with its initial — now with a soft contact shadow like the
+// real artwork. Dropping on (or clicking) the folder installs; while held
+// the icon itself follows the pointer 1:1 (no trailing copy).
+void render_drag_tiles(const Layout& l) {
+  if (g.scene != kSceneDrag || g.uninstall) return;
+  (void)l;
+  const float W = g.width;
+  const float H = g.height;
+  const float caption = kCaptionHeight;  // 34
+  // Icon size follows the theme logo type size (30pt = 104 DIP reference),
+  // clamped so extreme type sizes cannot break the two-icon layout. The
+  // poster layout wants the icons big, so the reference is 128 DIP.
+  const float logo_scale = g.theme.type_logo > 0.0f ? g.theme.type_logo / 30.0f : 1.0f;
+  // [drag] icon_size wins outright; 0 follows type.logo as before.
+  const float icon = g.theme.drag_icon_size > 0
+                         ? static_cast<float>(g.theme.drag_icon_size)
+                         : std::clamp(128.0f * logo_scale, 72.0f, 180.0f);
+  const float motion_amt = g.reduced ? 0.0f : std::clamp(g.theme.drag_motion_amount, 0.0f, 3.0f);
+  ensure_drag_brushes();
+  const float label_h = 26.0f;
+  // Poster title sits under the caption buttons, left-aligned like the
+  // Firefox DMG; at short windows it collapses to the caption line.
+  const float title_top = caption + 14.0f;
+  const float title_h = g.theme.type_title > 0.0f ? g.theme.type_title * 1.15f : 34.0f;
+  // The default drag window is 640x480, so the title must fit there too:
+  // show it whenever the icon block plus instruction still fits below it.
+  const bool poster_title = g.theme.drag_show_title && H >= 480.0f;
+  const float icons_area_top = poster_title ? title_top + title_h + 30.0f : caption + 26.0f;
+  const float icons_area_bottom = H - 78.0f;  // instruction line lives here
+  const float icon_top =
+      std::max(icons_area_top, (icons_area_top + icons_area_bottom - icon - label_h) * 0.5f);
+  const float app_cx = W * 0.24f;
+  const float folder_cx = W * 0.76f;
+  const std::wstring app_name =
+      g.plan.meta.name.empty() ? L"App" : utf8_to_wide(g.plan.meta.name);
+  const D2D1_RECT_F app_rect{D2D1::RectF(app_cx - icon * 0.5f, icon_top, app_cx + icon * 0.5f,
+                                         icon_top + icon)};
+  const D2D1_RECT_F folder_rect{D2D1::RectF(folder_cx - icon * 0.5f, icon_top,
+                                            folder_cx + icon * 0.5f, icon_top + icon)};
+  g.dragAppRect = app_rect;
+  g.dragFolderRect = D2D1::RectF(folder_rect.left - 12.0f, folder_rect.top - 6.0f,
+                                 folder_rect.right + 12.0f,
+                                 folder_rect.bottom + label_h + 30.0f);
+  g.dragRectsReady = true;
+  g.dragHomeX = app_cx;
+  g.dragHomeY = icon_top + icon * 0.5f;
+  if (!g.dragActive && g.dragReturnT >= 1.0f && !g.reduced) {
+    // Park the smoothed pose at home until the first grab seeds it.
+    if (g.dragDispX == 0.0f && g.dragDispY == 0.0f) {
+      g.dragDispX = g.dragHomeX;
+      g.dragDispY = g.dragHomeY;
+    }
+  }
+  const bool over_folder = (g.dragActive || g.dragLift > 0.01f) && drag_icon_over_folder();
+  ID2D1Brush* arrow_brush = g.accentBrush.Get();
+  if (g.heroBitmap && !g.hc) arrow_brush = g.textBrush.Get();
+
+  // Poster entrance: phases mirror the element stagger (title, app icon,
+  // arrow, folder, labels, hint) keyed off sceneT. Snapshot/reduced render
+  // at rest (sceneT == 1), so baselines never change.
+  const bool animating = !g.reduced && g.sceneT < 1.0f;
+  const float enter_total =
+      std::max(1.0f, static_cast<float>(g.theme.enter_ms) +
+                         static_cast<float>(g.theme.stagger_ms) * 5.0f);
+  const float enter_elapsed = animating ? g.sceneT * static_cast<float>(g.theme.enter_ms) : enter_total;
+  auto phase = [&](int index) {
+    if (!animating) return 1.0f;
+    const float delay = static_cast<float>(index) * static_cast<float>(g.theme.stagger_ms);
+    const float enter = std::max(1.0f, static_cast<float>(g.theme.enter_ms));
+    return std::clamp(curve_ease(g.theme.curve, std::clamp((enter_elapsed - delay) / enter, 0.0f, 1.0f)),
+                      0.0f, 1.0f);
+  };
+  const float title_p = phase(0);
+  const float app_p = phase(1);
+  const float arrow_p = phase(2);
+  const float folder_p = phase(3);
+  const float label_p = phase(4);
+  const float hint_p = phase(5);
+  // Idle life after the entrance: NO positional bobbing (it read as a
+  // rendering bug in captures). The arrow breathes in opacity and, in flow
+  // style, its dashes travel toward the folder. Frozen by motion_amount=0
+  // or reduced motion.
+  const float idle = 0.0f;
+  // Clamp to 1.0: motion_amount > 1 scales the animation amplitude, not
+  // the opacity ceiling, or the breath layer would clip at full alpha.
+  const float breath =
+      (!animating && motion_amt > 0.0f)
+          ? std::clamp(0.82f + 0.18f * (0.5f + 0.5f * std::sin(g.dragTime * 1.8f)) * motion_amt,
+                       0.0f, 1.0f)
+          : 1.0f;
+
+  // Accent spotlight behind the icons when no hero art is shipped (the
+  // Helium glow): keeps the poster's centre of gravity without artwork.
+  if (!g.heroBitmap && !g.hc && g.glowAccent) {
+    g.glowAccent->SetCenter(D2D1::Point2F(W * 0.5f, icon_top + icon * 0.45f));
+    g.glowAccent->SetRadiusX(W * 0.62f);
+    g.glowAccent->SetRadiusY(std::max(80.0f, (icons_area_bottom - icons_area_top) * 0.55f));
+    g.rt->FillRectangle(D2D1::RectF(0.0f, caption, W, H), g.glowAccent.Get());
+  }
+
+  // Poster title: product name large at the top-left, version beside it in
+  // muted caption type (the Firefox DMG arrangement). Slides/fades in first.
+  if (poster_title && title_p > 0.001f) {
+    const float slide = (1.0f - title_p) * 14.0f;
+    const bool layered = animating && title_p < 0.999f;
+    if (layered) {
+      const D2D1_LAYER_PARAMETERS lp = D2D1::LayerParameters(
+          D2D1::RectF(0.0f, 0.0f, g.width, g.height), nullptr,
+          D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::IdentityMatrix(), title_p, nullptr,
+          D2D1_LAYER_OPTIONS_NONE);
+      g.rt->PushLayer(lp, nullptr);
+      g.rt->SetTransform(D2D1::Matrix3x2F::Translation(0.0f, slide));
+    }
+    const float tx = kMargin;
+    const float tw = W - 2.0f * kMargin;
+    const float ver_w = g.plan.meta.version.empty()
+                            ? 0.0f
+                            : text_width(version_label(), g.captionFmt.Get()) + 14.0f;
+    const float avail = tw - ver_w;
+    draw_text(fit_middle(app_name, g.titleFmt.Get(), std::max(60.0f, avail)), g.titleFmt.Get(),
+              D2D1::RectF(tx, title_top, tx + std::max(60.0f, avail), title_top + title_h),
+              g.textBrush.Get(), false, true);
+    if (ver_w > 0.0f) {
+      draw_text(version_label(), g.captionFmt.Get(),
+                D2D1::RectF(tx + avail + 14.0f, title_top + (title_h - 22.0f) * 0.5f,
+                            tx + tw, title_top + (title_h + 22.0f) * 0.5f),
+                g.mutedBrush.Get(), false, true);
+    }
+    if (layered) {
+      g.rt->SetTransform(D2D1::Matrix3x2F::Translation(0.0f, g.sceneShift));
+      g.rt->PopLayer();
+    }
+  }
+
+  // Curved arrow between the icons — part of the artwork (Beachball's arc,
+  // Firefox's squiggle), drawn as a cubic bezier with a filled head. On a
+  // hero background the arrow is inked in the text colour so it reads as
+  // part of the printed poster; otherwise it is the accent colour. During
+  // the entrance it draws itself on (geometry trimmed to the phase, head
+  // fading in at the end); afterwards it sways gently with `idle`.
+  if (arrow_p > 0.001f) {
+    const float ay = icon_top + icon * 0.5f + idle;
+    const float ax0 = app_rect.right + 22.0f;
+    const float ax1 = folder_rect.left - 22.0f;
+    if (ax1 > ax0 + 24.0f && g.d2d) {
+      const float midx = (ax0 + ax1) * 0.5f;
+      const float rise = std::max(18.0f, icon * 0.22f);
+      // The curve ends inside the head's base so stroke and head meet
+      // without a gap (the gap read as a detached flag in the render).
+      const float hl = std::clamp(icon * 0.16f, 12.0f, 26.0f);
+      const float hw = hl * 0.42f;
+      const float hx = ax1 - hl * 0.55f;
+      const float key[5] = {W, H, icon_top, icon,
+                            static_cast<float>(g.theme.drag_arrow_style)};
+      bool key_same = true;
+      for (int i = 0; i < 5; ++i) {
+        if (key[i] != g.dragArrowKey[i]) key_same = false;
+      }
+      if (!key_same || !g.dragArrowPath || !g.dragArrowHead) {
+        g.dragArrowPath.Reset();
+        g.dragArrowHead.Reset();
+        for (int i = 0; i < 5; ++i) g.dragArrowKey[i] = key[i];
+        ComPtr<ID2D1PathGeometry> path;
+        if (SUCCEEDED(g.d2d->CreatePathGeometry(path.GetAddressOf()))) {
+          ComPtr<ID2D1GeometrySink> sink;
+          if (SUCCEEDED(path->Open(sink.GetAddressOf()))) {
+            sink->BeginFigure(D2D1::Point2F(ax0, ay), D2D1_FIGURE_BEGIN_HOLLOW);
+            if (g.theme.drag_arrow_style == 1) {
+              sink->AddLine(D2D1::Point2F(hx + hl * 0.30f, ay - 2.0f));
+            } else {
+              sink->AddBezier(D2D1::BezierSegment(
+                  D2D1::Point2F(midx - 18.0f, ay - rise),
+                  D2D1::Point2F(midx + 18.0f, ay + rise * 0.4f),
+                  D2D1::Point2F(hx + hl * 0.30f, ay - 2.0f)));
+            }
+            sink->EndFigure(D2D1_FIGURE_END_OPEN);
+            if (SUCCEEDED(sink->Close())) {
+              g.dragArrowPath = path;
+              ComPtr<ID2D1PathGeometry> head;
+              if (SUCCEEDED(g.d2d->CreatePathGeometry(head.GetAddressOf()))) {
+                ComPtr<ID2D1GeometrySink> hsink;
+                if (SUCCEEDED(head->Open(hsink.GetAddressOf()))) {
+                  // The shaft curve ends at hx + hl*0.30; the filled head's
+                  // trailing edge is at hx − hl*0.15, so the head overlaps
+                  // the last 45% of its length over the shaft end — no dash
+                  // phase can strand a gap between shaft and head.
+                  hsink->BeginFigure(D2D1::Point2F(hx + hl, ay - 2.0f),
+                                     D2D1_FIGURE_BEGIN_FILLED);
+                  hsink->AddLine(D2D1::Point2F(hx - hl * 0.15f, ay - 2.0f - hw));
+                  hsink->AddLine(D2D1::Point2F(hx - hl * 0.15f, ay - 2.0f + hw));
+                  hsink->EndFigure(D2D1_FIGURE_END_CLOSED);
+                  if (SUCCEEDED(hsink->Close())) g.dragArrowHead = head;
+                }
+              }
+            }
+          }
+        }
+      }
+      ComPtr<ID2D1PathGeometry> path = g.dragArrowPath;
+      ComPtr<ID2D1PathGeometry> head = g.dragArrowHead;
+      if (path && head) {
+            const float sw = std::clamp(icon * 0.045f, 3.0f, 7.0f);
+            // Draw-on: trim the stroke to the entrance fraction by rebuilding
+            // the cubic up to the point at that arc length (de Casteljau
+            // split), so the arrow visibly draws itself. At rest (phase 1)
+            // the full curve is stroked exactly as before.
+            const D2D1_POINT_2F p0 = D2D1::Point2F(ax0, ay);
+            const D2D1_POINT_2F p1 = D2D1::Point2F(midx - 18.0f, ay - rise + idle * 0.5f);
+            const D2D1_POINT_2F p2 = D2D1::Point2F(midx + 18.0f, ay + rise * 0.4f + idle * 0.5f);
+            const D2D1_POINT_2F p3 = D2D1::Point2F(hx + hl * 0.30f, ay - 2.0f);
+            auto lerp_pt = [](D2D1_POINT_2F a, D2D1_POINT_2F b, float t) {
+              return D2D1::Point2F(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
+            };
+            if (arrow_p < 0.999f && g.d2d) {
+              // Arc-length parameterisation by sampling (the curve is short;
+              // 32 samples is plenty smooth for a stroke trim).
+              float lengths[33]{};
+              D2D1_POINT_2F pts[33]{};
+              float total = 0.0f;
+              D2D1_POINT_2F prev = p0;
+              pts[0] = p0;
+              for (int i = 1; i <= 32; ++i) {
+                const float t = static_cast<float>(i) / 32.0f;
+                const float u = 1.0f - t;
+                const D2D1_POINT_2F pt = D2D1::Point2F(
+                    u * u * u * p0.x + 3.0f * u * u * t * p1.x + 3.0f * u * t * t * p2.x +
+                        t * t * t * p3.x,
+                    u * u * u * p0.y + 3.0f * u * u * t * p1.y + 3.0f * u * t * t * p2.y +
+                        t * t * t * p3.y);
+                pts[i] = pt;
+                const float dx = pt.x - prev.x;
+                const float dy = pt.y - prev.y;
+                total += std::sqrt(dx * dx + dy * dy);
+                lengths[i] = total;
+                prev = pt;
+              }
+              const float want = total * std::clamp(arrow_p, 0.0f, 1.0f);
+              int seg = 32;
+              for (int i = 1; i <= 32; ++i) {
+                if (lengths[i] >= want) { seg = i; break; }
+              }
+              const float t_hi = static_cast<float>(seg) / 32.0f;
+              const float t_lo = static_cast<float>(seg - 1) / 32.0f;
+              const float seg_len = std::max(0.0001f, lengths[seg] - lengths[seg - 1]);
+              const float frac_t = std::clamp((want - lengths[seg - 1]) / seg_len, 0.0f, 1.0f);
+              const float t_end = t_lo + (t_hi - t_lo) * frac_t;
+              if (t_end > 0.001f) {
+                const D2D1_POINT_2F q0 = lerp_pt(p0, p1, t_end);
+                const D2D1_POINT_2F q1 = lerp_pt(lerp_pt(p0, p1, t_end), lerp_pt(p1, p2, t_end), t_end);
+                // Second de Casteljau level gives the curve point at t_end.
+                const D2D1_POINT_2F r0 = lerp_pt(p0, p1, t_end);
+                const D2D1_POINT_2F r1 = lerp_pt(p1, p2, t_end);
+                const D2D1_POINT_2F r2 = lerp_pt(p2, p3, t_end);
+                const D2D1_POINT_2F s0 = lerp_pt(r0, r1, t_end);
+                const D2D1_POINT_2F s1 = lerp_pt(r1, r2, t_end);
+                const D2D1_POINT_2F tip = lerp_pt(s0, s1, t_end);
+                (void)q0; (void)q1;
+                ComPtr<ID2D1PathGeometry> trim;
+                if (SUCCEEDED(g.d2d->CreatePathGeometry(trim.GetAddressOf()))) {
+                  ComPtr<ID2D1GeometrySink> tsink;
+                  if (SUCCEEDED(trim->Open(tsink.GetAddressOf()))) {
+                    tsink->BeginFigure(p0, D2D1_FIGURE_BEGIN_HOLLOW);
+                    tsink->AddBezier(D2D1::BezierSegment(r0, s0, tip));
+                    tsink->EndFigure(D2D1_FIGURE_END_OPEN);
+                    if (SUCCEEDED(tsink->Close())) {
+                      g.rt->DrawGeometry(trim.Get(), arrow_brush, sw, g.ringStroke.Get());
+                    }
+                  }
+                }
+              }
+            } else if (g.theme.drag_arrow_style == 3) {
+              // none: no arrow artwork at all.
+            } else if (g.theme.drag_arrow_style == 2 && !animating && g.dragDashStroke &&
+                       arrow_p >= 0.999f) {
+              // Flow: dashes travel toward the folder ON a faint solid
+              // shaft following the same curve. The dashes alone
+              // periodically end mid-air (dash phase) and read as a floating
+              // detached segment next to the head; the shaft keeps shaft,
+              // dashes, and head visibly connected at every phase, while
+              // the dashes still move. Dashes move only when motion is
+              // enabled; breath fades the whole stroke gently.
+              // Flow motion: rebuild the (tiny) dash stroke with a travelling
+              // offset — one small COM object per frame, only in flow style.
+              // The other brushes/geometry stay cached.
+              if (motion_amt > 0.0f && g.d2d) {
+                const float dashes[] = {10.0f, 7.0f};
+                const D2D1_STROKE_STYLE_PROPERTIES props =
+                    D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
+                                                D2D1_CAP_STYLE_ROUND, D2D1_LINE_JOIN_ROUND, 10.0f,
+                                                D2D1_DASH_STYLE_CUSTOM,
+                                                -g.dragTime * 26.0f * motion_amt);
+                g.d2d->CreateStrokeStyle(props, dashes, 2, g.dragDashStroke.GetAddressOf());
+              }
+              // Recolour the cached shaft brush from the active arrow
+              // colour (accent, or text ink over hero art) at low alpha.
+              ID2D1Brush* shaft_brush = arrow_brush;
+              D2D1_COLOR_F arrow_color = g.pal.accent;
+              if (arrow_brush == g.textBrush.Get()) arrow_color = g.pal.text;
+              if (g.dragShaft) {
+                g.dragShaft->SetColor(D2D1::ColorF(arrow_color.r, arrow_color.g, arrow_color.b,
+                                                   0.28f * breath));
+                shaft_brush = g.dragShaft.Get();
+              }
+              // The shaft follows the actual curve (same `path` geometry),
+              // never a straight segment: a straight bridge under a curved
+              // shaft ended parallel-below the curve near the head and read
+              // as a detached tick.
+              g.rt->DrawGeometry(path.Get(), shaft_brush, sw, g.ringStroke.Get());
+              if (breath < 0.999f) {
+                const D2D1_LAYER_PARAMETERS lp = D2D1::LayerParameters(
+                    D2D1::RectF(0.0f, 0.0f, g.width, g.height), nullptr,
+                    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::IdentityMatrix(), breath, nullptr,
+                    D2D1_LAYER_OPTIONS_NONE);
+                g.rt->PushLayer(lp, nullptr);
+                g.rt->DrawGeometry(path.Get(), arrow_brush, sw, g.dragDashStroke.Get());
+                g.rt->PopLayer();
+              } else {
+                g.rt->DrawGeometry(path.Get(), arrow_brush, sw, g.dragDashStroke.Get());
+              }
+            } else {
+              if (breath < 0.999f) {
+                const D2D1_LAYER_PARAMETERS lp = D2D1::LayerParameters(
+                    D2D1::RectF(0.0f, 0.0f, g.width, g.height), nullptr,
+                    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::IdentityMatrix(), breath, nullptr,
+                    D2D1_LAYER_OPTIONS_NONE);
+                g.rt->PushLayer(lp, nullptr);
+                g.rt->DrawGeometry(path.Get(), arrow_brush, sw, g.ringStroke.Get());
+                g.rt->PopLayer();
+              } else {
+                g.rt->DrawGeometry(path.Get(), arrow_brush, sw, g.ringStroke.Get());
+              }
+            }
+            // Filled triangular head at the curve's end, pointing right.
+            // Fades in during the last fifth of the entrance.
+            const float head_alpha =
+                g.theme.drag_arrow_style == 3
+                    ? 0.0f
+                    : (animating ? std::clamp((arrow_p - 0.8f) / 0.2f, 0.0f, 1.0f) : 1.0f);
+            if (head_alpha > 0.001f) {
+              if (head_alpha < 0.999f) {
+                const D2D1_LAYER_PARAMETERS lp = D2D1::LayerParameters(
+                    D2D1::RectF(0.0f, 0.0f, g.width, g.height), nullptr,
+                    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::IdentityMatrix(), head_alpha,
+                    nullptr, D2D1_LAYER_OPTIONS_NONE);
+                g.rt->PushLayer(lp, nullptr);
+                g.rt->FillGeometry(head.Get(), arrow_brush);
+                g.rt->PopLayer();
+              } else {
+                g.rt->FillGeometry(head.Get(), arrow_brush);
+              }
+            }
+          }
+        }
+      }
+
+  auto draw_app_icon = [&](float cx, float cy) {
+    const D2D1_RECT_F r{cx - icon * 0.5f, cy - icon * 0.5f, cx + icon * 0.5f,
+                        cy + icon * 0.5f};
+    ID2D1Bitmap* bmp = g.brandIconBitmap ? g.brandIconBitmap.Get()
+                                         : (g.logoBitmap ? g.logoBitmap.Get() : nullptr);
+    const float rad = icon * 0.23f;
+    if (bmp) {
+      ComPtr<ID2D1RoundedRectangleGeometry> geometry;
+      bool clipped = false;
+      if (g.d2d && SUCCEEDED(g.d2d->CreateRoundedRectangleGeometry(
+                       D2D1::RoundedRect(r, rad, rad), geometry.GetAddressOf()))) {
+        const D2D1_RECT_F infinite =
+            D2D1::RectF(-100000.0f, -100000.0f, 100000.0f, 100000.0f);
+        const D2D1_LAYER_PARAMETERS params = D2D1::LayerParameters(
+            infinite, geometry.Get(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            D2D1::IdentityMatrix(), 1.0f, nullptr, D2D1_LAYER_OPTIONS_NONE);
+        g.rt->PushLayer(params, nullptr);
+        clipped = true;
+      }
+      draw_bitmap_fit(bmp, r, 1.0f);
+      if (clipped) g.rt->PopLayer();
+      g.rt->DrawRoundedRectangle(D2D1::RoundedRect(r, rad, rad), g.borderBrush.Get(), 1.0f);
+    } else {
+      ID2D1Brush* fill = g.tileBrush ? static_cast<ID2D1Brush*>(g.tileBrush.Get())
+                                     : static_cast<ID2D1Brush*>(g.accentBrush.Get());
+      g.rt->FillRoundedRectangle(D2D1::RoundedRect(r, rad, rad), fill);
+      draw_text(app_name.substr(0, 1), g.logoFmt.Get(), r, g.onAccentBrush.Get(), true, true);
+    }
+  };
+
+  // Finder folder (flat, lighter like the model DMGs) with the alias badge
+  // at its lower-left — the badge is what marks it as the destination.
+  {
+    const D2D1_RECT_F& r = folder_rect;
+    ID2D1Brush *fill_back = g.surfaceAltBrush.Get(), *fill_front = g.surfaceAltBrush.Get(),
+               *glyph_brush = g.accentBrush.Get();
+    ID2D1Brush* badge_fill = g.surfaceBrush.Get();
+    if (!g.hc && ensure_drag_brushes()) {
+      if (g.dragFolderBack) fill_back = g.dragFolderBack.Get();
+      if (g.dragFolderFront) fill_front = g.dragFolderFront.Get();
+      if (g.dragBadgeGlyph) glyph_brush = g.dragBadgeGlyph.Get();
+      if (g.dragBadgeFill) badge_fill = g.dragBadgeFill.Get();
+    }
+    // Folder geometry scales with the app icon so the tab and the glyph stay
+    // proportional at every theme logo size (offsets authored at 128 DIP).
+    // The tab is part of the folder silhouette: it overlaps the front body
+    // and shares its colour family, so it never reads as a detached nub.
+    const float fs = icon / 128.0f;
+    // Entrance pop + magnetism pulse: scale about the folder centre and
+    // fade in with the folder phase; while the dragged icon nears, the
+    // folder breathes up to +6% with an accent ring (never under reduced
+    // motion — attraction is zero there, and snapshots render at rest).
+    const float pulse = g.reduced ? 0.0f : (0.5f + 0.5f * std::sin(g.dragTime * 6.0f)) * g.dragAttract;
+    const float folder_scale =
+        (folder_p < 0.999f ? 0.82f + 0.18f * folder_p : 1.0f) +
+        pulse * std::clamp(g.theme.drag_pulse_amount, 0.0f, 0.5f);
+    bool pushed = false;
+    if (animating && folder_p < 0.999f) {
+      const D2D1_LAYER_PARAMETERS lp = D2D1::LayerParameters(
+          D2D1::RectF(0.0f, 0.0f, g.width, g.height), nullptr,
+          D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::IdentityMatrix(), folder_p, nullptr,
+          D2D1_LAYER_OPTIONS_NONE);
+      g.rt->PushLayer(lp, nullptr);
+      g.rt->SetTransform(D2D1::Matrix3x2F::Scale(folder_scale, folder_scale, D2D1::Point2F(folder_cx, icon_top + icon * 0.5f)));
+      pushed = true;
+    } else if (pulse > 0.001f) {
+      g.rt->SetTransform(D2D1::Matrix3x2F::Scale(folder_scale, folder_scale, D2D1::Point2F(folder_cx, icon_top + icon * 0.5f)) *
+                         D2D1::Matrix3x2F::Translation(0.0f, g.sceneShift));
+      pushed = true;
+    }
+    g.rt->FillRoundedRectangle(D2D1::RoundedRect(
+                                   D2D1::RectF(r.left, r.top + 12.0f * fs,
+                                               r.left + 56.0f * fs, r.top + 52.0f * fs),
+                                   8.0f * fs, 8.0f * fs),
+                               fill_back);
+    g.rt->FillRoundedRectangle(D2D1::RoundedRect(
+                                   D2D1::RectF(r.left, r.top + 34.0f * fs, r.right, r.bottom),
+                                   10.0f * fs, 10.0f * fs),
+                               fill_front);
+    if (over_folder || g.dragAttract > 0.02f) {
+      const float ring_a = std::clamp(std::max(g.dragAttract, over_folder ? 1.0f : 0.0f), 0.0f, 1.0f);
+      ID2D1Brush* ring_fill = g.accentBrush.Get();
+      if (!g.hc && g.dragRing) {
+        g.dragRing->SetColor(D2D1::ColorF(g.pal.accent.r, g.pal.accent.g, g.pal.accent.b, ring_a));
+        ring_fill = g.dragRing.Get();
+      }
+      g.rt->DrawRoundedRectangle(D2D1::RoundedRect(r, 14.0f * fs, 14.0f * fs),
+                                 ring_fill, (1.5f + 1.5f * ring_a) * fs);
+    }
+    // Alias badge: white disc with the dark curved-arrow glyph at the
+    // folder's lower-left corner (offsets authored at 128 DIP).
+    {
+      const float br = 17.0f * fs;
+      const float bx = r.left + 4.0f * fs;
+      const float by = r.bottom - 4.0f * fs;
+      const D2D1_ELLIPSE disc = D2D1::Ellipse(D2D1::Point2F(bx, by), br, br);
+      if (!g.hc) {
+        g.rt->FillEllipse(disc, badge_fill);
+      }
+      g.rt->DrawEllipse(disc, g.borderBrush.Get(), std::max(1.0f, 1.5f * fs));
+      const float ax = bx - 8.0f * fs;
+      const float ay = by - 3.0f * fs;
+      ID2D1Brush* badge_glyph = g.hc ? g.textBrush.Get() : glyph_brush;
+      g.rt->DrawLine(D2D1::Point2F(ax, ay + 9.0f * fs), D2D1::Point2F(ax + 12.0f * fs, ay),
+                     badge_glyph, std::max(1.6f, 2.4f * fs));
+      g.rt->DrawLine(D2D1::Point2F(ax + 6.0f * fs, ay - 1.0f * fs),
+                     D2D1::Point2F(ax + 12.0f * fs, ay), badge_glyph,
+                     std::max(1.6f, 2.4f * fs));
+      g.rt->DrawLine(D2D1::Point2F(ax + 12.0f * fs, ay),
+                     D2D1::Point2F(ax + 12.0f * fs, ay + 7.0f * fs), badge_glyph,
+                     std::max(1.6f, 2.4f * fs));
+    }
+    HitTarget hit{g.dragFolderRect, kActionInstall, 0};
+    hit.name = optional_label(keys::kDragHint, L"Drag here to install");
+    g.hits.push_back(std::move(hit));
+    if (pushed) {
+      if (animating && folder_p < 0.999f) {
+        g.rt->SetTransform(D2D1::Matrix3x2F::Translation(0.0f, g.sceneShift));
+        g.rt->PopLayer();
+      } else {
+        g.rt->SetTransform(D2D1::Matrix3x2F::Translation(0.0f, g.sceneShift));
+      }
+    }
+  }
+
+  // Soft contact shadow under the folder always; under the app icon only
+  // while the icon is home (while held/flying, the shadow travels with the
+  // icon — leaving the home shadow behind made the spot look occupied by a
+  // second, invisible copy). The held shadow drops/spreads with lift.
+  if (!g.hc && g.dragShadow) {
+    {
+      ID2D1SolidColorBrush* shadow = g.dragShadow.Get();
+      const float ground_y = icon_top + icon + 4.0f * icon / 128.0f;
+      const bool flying = g.dragActive || g.dragReturnT < 1.0f || g.dragLift > 0.01f;
+      if (!flying) {
+        const D2D1_ELLIPSE e1 = D2D1::Ellipse(
+            D2D1::Point2F(app_cx, ground_y), icon * 0.42f, std::max(5.0f, icon * 0.055f));
+        g.rt->FillEllipse(e1, shadow);
+      }
+      const D2D1_ELLIPSE e2 = D2D1::Ellipse(
+          D2D1::Point2F(folder_cx, ground_y), icon * 0.42f, std::max(5.0f, icon * 0.055f));
+      g.rt->FillEllipse(e2, shadow);
+      if (flying) {
+        const float dcx = g.dragDispX != 0.0f ? g.dragDispX : app_cx;
+        const float dcy = g.dragDispY != 0.0f ? g.dragDispY : icon_top + icon * 0.5f;
+        const float drop = 10.0f * g.dragLift;
+        const D2D1_ELLIPSE ed = D2D1::Ellipse(
+            D2D1::Point2F(dcx, dcy + icon * 0.5f + 4.0f * icon / 128.0f + drop),
+            icon * (0.42f + 0.10f * g.dragLift), std::max(5.0f, icon * (0.055f + 0.02f * g.dragLift)));
+        g.rt->FillEllipse(ed, shadow);
+      }
+    }
+  }
+
+  // App icon: entrance pop (scale + fade about its centre), then the
+  // resting icon at home; while grabbed or flying home, the same icon at
+  // dragDisp with lift scale and a velocity tilt.
+  {
+    const float lift_scale = 1.0f + std::clamp(g.theme.drag_lift_scale, 0.0f, 0.5f) * g.dragLift;
+    const float tilt_max = std::clamp(g.theme.drag_tilt_degrees, 0.0f, 30.0f);
+    const float tilt_deg =
+        g.reduced ? 0.0f : std::clamp(g.dragVelX * 0.012f, -tilt_max, tilt_max) * g.dragLift;
+    bool app_pushed = false;
+    if (animating && app_p < 0.999f) {
+      const float pop = 0.82f + 0.18f * app_p;
+      const D2D1_LAYER_PARAMETERS lp = D2D1::LayerParameters(
+          D2D1::RectF(0.0f, 0.0f, g.width, g.height), nullptr,
+          D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::IdentityMatrix(), app_p, nullptr,
+          D2D1_LAYER_OPTIONS_NONE);
+      g.rt->PushLayer(lp, nullptr);
+      g.rt->SetTransform(D2D1::Matrix3x2F::Scale(pop, pop, D2D1::Point2F(app_cx, icon_top + icon * 0.5f)));
+      app_pushed = true;
+    }
+    const bool show_dragged = g.dragActive || g.dragReturnT < 1.0f || g.dragLift > 0.01f;
+    // While held/flying the home icon is fully hidden — a 15% ghost copy
+    // smeared into the held copy and read as a deformed icon in captures.
+    if (!show_dragged) {
+      draw_app_icon(app_cx, icon_top + icon * 0.5f);
+    }
+    if (app_pushed) {
+      g.rt->SetTransform(D2D1::Matrix3x2F::Translation(0.0f, g.sceneShift));
+      g.rt->PopLayer();
+    }
+    (void)lift_scale;
+    (void)tilt_deg;
+  }
+  // Held/flying icon pose (drawn last, over labels): computed here so the
+  // label block below paints first. See the draw after the hint line.
+  // While held, dragDisp is the clamped pointer position itself.
+  // Never gate the held icon on the entrance phase: grabbing during the
+  // entrance hides the home icon, so gating here would leave no icon at all.
+  const bool held_visible = g.dragActive || g.dragReturnT < 1.0f || g.dragLift > 0.01f;
+  const float held_x = g.dragDispX != 0.0f ? g.dragDispX : app_cx;
+  const float held_y = g.dragDispY != 0.0f ? g.dragDispY : icon_top + icon * 0.5f;
+  const float held_lift_scale = 1.0f + std::clamp(g.theme.drag_lift_scale, 0.0f, 0.5f) * g.dragLift;
+  const float held_tilt_max = std::clamp(g.theme.drag_tilt_degrees, 0.0f, 30.0f);
+  const float held_tilt = g.reduced
+                              ? 0.0f
+                              : std::clamp(g.dragVelX * 0.012f, -held_tilt_max, held_tilt_max) *
+                                    g.dragLift;
+
+  // Labels under the icons (Finder style), then the destination path under
+  // the folder label, then the single instruction line. Labels and hint
+  // fade/slide in last during the poster entrance.
+  const float label_slide = (1.0f - label_p) * 10.0f;
+  const bool labels_layered = animating && label_p < 0.999f;
+  if (labels_layered) {
+    const D2D1_LAYER_PARAMETERS lp = D2D1::LayerParameters(
+        D2D1::RectF(0.0f, 0.0f, g.width, g.height), nullptr,
+        D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::IdentityMatrix(), label_p, nullptr,
+        D2D1_LAYER_OPTIONS_NONE);
+    g.rt->PushLayer(lp, nullptr);
+    g.rt->SetTransform(D2D1::Matrix3x2F::Translation(0.0f, label_slide));
+  }
+  // The app label belongs to the home icon: while the icon is held or
+  // flying home it hides with the home spot, so the held icon isn't read
+  // as a copy of a labelled original left behind.
+  if (!held_visible) {
+    draw_text(fit_middle(app_name, g.bodyFmt.Get(), 210.0f), g.bodyFmt.Get(),
+              D2D1::RectF(app_cx - 105.0f, icon_top + icon + 6.0f, app_cx + 105.0f,
+                          icon_top + icon + 6.0f + label_h),
+              g.textBrush.Get(), true, true);
+  }
+  const std::wstring leaf =
+      substitute(optional_label(keys::kOptionsDir, L"Install location"));
+  draw_text(fit_middle(leaf, g.bodyFmt.Get(), 210.0f), g.bodyFmt.Get(),
+            D2D1::RectF(folder_cx - 105.0f, icon_top + icon + 6.0f, folder_cx + 105.0f,
+                        icon_top + icon + 6.0f + label_h),
+            g.textBrush.Get(), true, true);
+  if (labels_layered) {
+    g.rt->SetTransform(D2D1::Matrix3x2F::Translation(0.0f, g.sceneShift));
+    g.rt->PopLayer();
+  }
+  const float path_y = icon_top + icon + 6.0f + label_h;
+  float below_y = path_y;
+  if (!g.installDir.empty()) {
+    draw_text(fit_middle(g.installDir, g.captionFmt.Get(), 240.0f), g.captionFmt.Get(),
+              D2D1::RectF(folder_cx - 120.0f, path_y, folder_cx + 120.0f, path_y + 20.0f),
+              g.mutedBrush.Get(), true, true);
+    below_y = path_y + 20.0f;
+  }
+  const std::wstring hint =
+      substitute(optional_label(keys::kDragBody, L"Drag the icon onto the folder to install."));
+  if (hint_p > 0.001f) {
+    const bool hint_layered = animating && hint_p < 0.999f;
+    if (hint_layered) {
+      const D2D1_LAYER_PARAMETERS lp = D2D1::LayerParameters(
+          D2D1::RectF(0.0f, 0.0f, g.width, g.height), nullptr,
+          D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::IdentityMatrix(), hint_p, nullptr,
+          D2D1_LAYER_OPTIONS_NONE);
+      g.rt->PushLayer(lp, nullptr);
+      g.rt->SetTransform(D2D1::Matrix3x2F::Translation(0.0f, (1.0f - hint_p) * 10.0f));
+    }
+    draw_text(hint, g.captionFmt.Get(),
+              D2D1::RectF(kMargin, below_y + 14.0f, g.width - kMargin, below_y + 34.0f),
+              g.mutedBrush.Get(), true, true);
+    if (hint_layered) {
+      g.rt->SetTransform(D2D1::Matrix3x2F::Translation(0.0f, g.sceneShift));
+      g.rt->PopLayer();
+    }
+  }
+  if (held_visible) {
+    g.rt->SetTransform(D2D1::Matrix3x2F::Rotation(held_tilt, D2D1::Point2F(held_x, held_y)) *
+                       D2D1::Matrix3x2F::Scale(held_lift_scale, held_lift_scale,
+                                               D2D1::Point2F(held_x, held_y)) *
+                       D2D1::Matrix3x2F::Translation(0.0f, g.sceneShift));
+    draw_app_icon(held_x, held_y);
+    g.rt->SetTransform(D2D1::Matrix3x2F::Translation(0.0f, g.sceneShift));
+  }
+}
+
 void render_scene() {
   const Scene* s = g.plan.scene(g.scene);
   if (!s) {
@@ -1700,13 +3004,18 @@ void render_scene() {
   const bool has_progress = scene_has_progress(*s);
   const bool in_panel = has_progress && l.has_panel;
   render_panel(l, *s, in_panel);
+  if (l.has_rail) render_rail(l, *s);
+  // The drag page is a bare DMG-style canvas: no element furniture, no
+  // footer buttons. The folder icon (click or drop) is the Install control;
+  // Cancel remains the caption close button and Esc.
+  const bool drag_scene = s->id == kSceneDrag && !g.uninstall;
 
   const float right = g.width - kMargin;
   const float bottom = g.height - kFooterHeight;
   std::vector<const Element*> buttons;
   std::wstring browse_label;
   for (const Element& e : s->elements) {
-    if (e.kind != kElemButton) continue;
+    if (e.kind != kElemButton || drag_scene) continue;
     if (e.action == kActionBrowse) {
       browse_label = element_text(e);
       continue;
@@ -1721,36 +3030,6 @@ void render_scene() {
   const bool compact_options = s->id == kSceneOptions && !g.uninstall && !in_panel && !g.busy &&
                                optional_shortcut_count > 0 && g.height < 540.0f;
   float y = compact_options ? 52.0f : l.top;
-  // Multi-locale plans offer an unobtrusive language switch on Welcome.
-  if (s->id == kSceneWelcome && !g.uninstall && !g.busy && g.plan.locales.size() > 1 &&
-      l.top > 50.0f) {
-    const std::wstring label =
-        optional_label("common.language", L"Language");
-    const float label_w = text_width(label, g.captionFmt.Get());
-    const float pill_y = l.top - 26.0f;
-    const float pill_h = 20.0f;
-    draw_text(label, g.captionFmt.Get(),
-              D2D1::RectF(l.left, pill_y, l.left + label_w + 6.0f, pill_y + pill_h),
-              g.mutedBrush.Get(), false, true);
-    float px = l.left + label_w + 12.0f;
-    for (size_t i = 0; i < g.plan.locales.size(); ++i) {
-      const std::wstring tag = locale_short_label(g.plan.locales[i].locale_id);
-      const float pw = std::max(38.0f, text_width(tag, g.captionFmt.Get()) + 18.0f);
-      if (px + pw > l.left + l.width) break;
-      const D2D1_RECT_F rect = D2D1::RectF(px, pill_y, px + pw, pill_y + pill_h);
-      const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(rect, pill_h * 0.5f, pill_h * 0.5f);
-      const bool active = i == g.locale_index;
-      g.rt->FillRoundedRectangle(rr, active ? g.accentBrush.Get() : g.surfaceAltBrush.Get());
-      g.rt->DrawRoundedRectangle(rr, g.borderBrush.Get(), active ? 0.0f : 1.0f);
-      draw_text(tag, g.captionFmt.Get(), rect, active ? g.onAccentBrush.Get() : g.textBrush.Get(),
-                true, true);
-      HitTarget hit{rect, 1007, static_cast<uint32_t>(i + 1)};
-      hit.name = L"Language: " + utf8_to_wide(g.plan.locales[i].locale_id) +
-                 (active ? L" (current)" : L"");
-      g.hits.push_back(std::move(hit));
-      px += pw + 6.0f;
-    }
-  }
   // Centered completion / failure scenes get a medallion above the title so
   // the page has a clear focal point instead of a bare heading in empty space.
   if (g.theme.show_medallion && l.centered &&
@@ -1780,6 +3059,7 @@ void render_scene() {
   bool first_text = true;
   int elem_anim_index = 0;
   for (const Element& e : s->elements) {
+    if (drag_scene) break;
     if (e.kind == kElemButton) continue;
     if (in_panel && (e.kind == kElemProgress || e.bind == kBindStage || e.bind == kBindPercent)) {
       continue;
@@ -1812,6 +3092,7 @@ void render_scene() {
     switch (e.kind) {
       case kElemText: {
         if (e.style_id == kStyleEyebrow) {
+          if (g.theme.design_composition == 5) break;  // Aqua HIG: no step counter in the sheet
           // A small step marker: a short accent rule followed by a quiet label.
           g.rt->FillRoundedRectangle(
               D2D1::RoundedRect(D2D1::RectF(l.left, y + 7.0f, l.left + 20.0f, y + 10.0f), 1.5f, 1.5f),
@@ -1869,6 +3150,7 @@ void render_scene() {
 
           const std::wstring wide = utf8_to_wide(g.plan.meta.license_text);
           const float text_w = std::max(40.0f, box.right - box.left - 30.0f);
+          ensure_license_format();
           ComPtr<IDWriteTextLayout> layout;
           HRESULT hr = g.dw->CreateTextLayout(
               wide.c_str(), static_cast<UINT32>(wide.size()), g.licenseFmt.Get(), text_w,
@@ -2144,13 +3426,54 @@ void render_scene() {
     }
   }
 
+  // Component toggles derived from WRITE_FILE ops (pkg Customize scene).
+  // Labels ride on the ops (tag 5); first op per option_id wins.
+  if (s->id == kSceneCustomize && !g.uninstall && !in_panel && !g.busy) {
+    std::vector<std::pair<uint32_t, std::wstring>> comps;
+    for (const Op& op : g.plan.ops) {
+      if (op.code != kOpWriteFile || op.option_id == 0) continue;
+      bool seen = false;
+      for (const auto& c : comps) {
+        if (c.first == op.option_id) seen = true;
+      }
+      if (!seen) {
+        std::wstring label = utf8_to_wide(op.component_label);
+        if (label.empty()) label = utf8_to_wide(op.path);
+        comps.emplace_back(op.option_id, std::move(label));
+      }
+    }
+    y += 6.0f;
+    for (const auto& [option_id, label] : comps) {
+      const float label_w = std::max(40.0f, l.width - 32.0f);
+      const bool fits = text_width(label, g.bodyFmt.Get()) <= label_w;
+      const float row_h = fits ? 36.0f
+                               : std::max(36.0f, text_height(label, g.captionFmt.Get(), label_w) +
+                                                     12.0f);
+      auto it = g.checks.find(option_id);
+      const bool checked = it != g.checks.end() && it->second;
+      draw_checkbox(l.left, y + 4.0f, checked);
+      draw_text(label, fits ? g.bodyFmt.Get() : g.captionFmt.Get(),
+                D2D1::RectF(l.left + 32.0f, y + 4.0f, l.left + l.width,
+                            y + (fits ? 24.0f : row_h - 4.0f)),
+                g.textBrush.Get(), false, true);
+      HitTarget hit{D2D1::RectF(l.left - 4.0f, y - 2.0f, l.left + l.width + 4.0f,
+                                y + row_h - 6.0f),
+                    kActionNone, option_id};
+      hit.name = label;
+      g.hits.push_back(std::move(hit));
+      y += row_h;
+    }
+  }
+
+  render_drag_tiles(l);
+
   // Footer buttons: primary rightmost, secondary to its left.
   const float button_height = g.theme.button_height;
   const float button_y = g.height - button_height - 22.0f;
   const Element* primary = nullptr;
   for (const Element* e : buttons) {
     if (e->action == kActionInstall || e->action == kActionNext || e->action == kActionClose ||
-        e->action == kActionRetry) {
+        e->action == kActionRetry || e->action == kActionRepair) {
       primary = e;
     }
   }
@@ -2247,8 +3570,10 @@ void render_scene() {
     }
   }
 
-  g.rt->DrawLine(D2D1::Point2F(kMargin, bottom), D2D1::Point2F(g.width - kMargin, bottom),
-                 g.borderBrush.Get(), 1.0f);
+  if (!drag_scene) {
+    g.rt->DrawLine(D2D1::Point2F(kMargin, bottom), D2D1::Point2F(g.width - kMargin, bottom),
+                   g.borderBrush.Get(), 1.0f);
+  }
   std::wstring footer = utf8_to_wide(g.plan.meta.name);
   if (!g.plan.meta.version.empty()) {
     if (!footer.empty()) footer += L"  \x00B7  ";
@@ -2258,7 +3583,8 @@ void render_scene() {
   // at narrow widths (e.g. 640 DIP with three Failure actions) the label is
   // omitted rather than drawn underneath the button row.
   const float footer_right = row_left >= g.width ? g.width - kMargin : row_left - 16.0f;
-  if (footer.empty() || text_width(footer, g.captionFmt.Get()) <= footer_right - kMargin) {
+  if (!drag_scene &&
+      (footer.empty() || text_width(footer, g.captionFmt.Get()) <= footer_right - kMargin)) {
     draw_text(footer, g.captionFmt.Get(),
               D2D1::RectF(kMargin, g.height - 40.0f, std::max(kMargin, footer_right),
                           g.height - 16.0f),
@@ -2277,37 +3603,116 @@ void render_scene() {
     g.rt->DrawBitmap(g.captionIcon.Get(), D2D1::RectF(16.0f, iy, 16.0f + isz, iy + isz));
     caption_text_x = 16.0f + isz + 8.0f;
   }
-  draw_text(fit_middle(caption, g.captionFmt.Get(), g.width - 110.0f - caption_text_x),
-            g.captionFmt.Get(),
-            D2D1::RectF(caption_text_x, 0.0f, g.width - 106.0f, kCaptionHeight),
-            g.textBrush.Get(), false, true);
+  const bool aqua_caption = g.theme.design_material == 7 && !g.hc;
+  if (aqua_caption) {
+    // Aqua HIG: centered 13pt semibold engraved title with a 1px white shadow.
+    const float cw = std::min(g.width - 220.0f, 460.0f);
+    D2D1_RECT_F tr = D2D1::RectF((g.width - cw) * 0.5f, 0.0f, (g.width + cw) * 0.5f,
+                                 kCaptionHeight);
+    draw_text(fit_middle(caption, g.captionFmt.Get(), cw), g.captionFmt.Get(),
+              D2D1::RectF(tr.left, tr.top + 1.0f, tr.right, tr.bottom + 1.0f),
+              g.y2kEdge.Get(), false, true);
+    draw_text(fit_middle(caption, g.captionFmt.Get(), cw), g.captionFmt.Get(), tr,
+              g.textBrush.Get(), false, true);
+  } else {
+    draw_text(fit_middle(caption, g.captionFmt.Get(), g.width - 110.0f - caption_text_x),
+              g.captionFmt.Get(),
+              D2D1::RectF(caption_text_x, 0.0f, g.width - 106.0f, kCaptionHeight),
+              g.textBrush.Get(), false, true);
+  }
 
   // System buttons are drawn as vector strokes so they stay optically centered
   // at every DPI and never depend on an icon font being installed.
   const auto caption_button = [&](float bx, bool close, int id) {
     const bool hovered = g.hover == id;
-    if (hovered) {
-      const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(
-          D2D1::RectF(bx + 3.0f, 4.0f, bx + kCaptionButtonWidth - 3.0f, kCaptionHeight - 4.0f), 6.0f,
-          6.0f);
-      g.rt->FillRoundedRectangle(rr, close ? g.closeBrush.Get() : g.trackBrush.Get());
-    }
-    ID2D1Brush* stroke = (hovered && close) ? g.onAccentBrush.Get() : g.textBrush.Get();
     const float cx = bx + kCaptionButtonWidth * 0.5f;
     const float cy = kCaptionHeight * 0.5f;
-    if (close) {
-      const float d = 4.75f;
-      g.rt->DrawLine(D2D1::Point2F(cx - d, cy - d), D2D1::Point2F(cx + d, cy + d), stroke, 1.1f);
-      g.rt->DrawLine(D2D1::Point2F(cx - d, cy + d), D2D1::Point2F(cx + d, cy - d), stroke, 1.1f);
+    if (aqua_caption && g.aquaAmber) {
+      // Aqua traffic-light beads: 13px with a specular hotspot at 40/34%.
+      const float r = 6.5f;
+      g.rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), r, r),
+                        close ? g.closeBrush.Get() : g.aquaAmber.Get());
+      g.rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), r, r),
+                        g.aquaEdge.Get(), 0.75f);
+      g.rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx - 2.0f, cy - 2.2f), 2.4f, 1.7f),
+                        g.y2kEdge.Get());
     } else {
-      const float d = 5.5f;
-      g.rt->DrawLine(D2D1::Point2F(cx - d, cy), D2D1::Point2F(cx + d, cy), stroke, 1.1f);
+      if (hovered) {
+        const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(
+            D2D1::RectF(bx + 3.0f, 4.0f, bx + kCaptionButtonWidth - 3.0f, kCaptionHeight - 4.0f),
+            6.0f, 6.0f);
+        g.rt->FillRoundedRectangle(rr, close ? g.closeBrush.Get() : g.trackBrush.Get());
+      }
+      ID2D1Brush* stroke = (hovered && close) ? g.onAccentBrush.Get() : g.textBrush.Get();
+      if (close) {
+        const float d = 4.75f;
+        g.rt->DrawLine(D2D1::Point2F(cx - d, cy - d), D2D1::Point2F(cx + d, cy + d), stroke, 1.1f);
+        g.rt->DrawLine(D2D1::Point2F(cx - d, cy + d), D2D1::Point2F(cx + d, cy - d), stroke, 1.1f);
+      } else {
+        const float d = 5.5f;
+        g.rt->DrawLine(D2D1::Point2F(cx - d, cy), D2D1::Point2F(cx + d, cy), stroke, 1.1f);
+      }
     }
     HitTarget cap_hit{D2D1::RectF(bx, 0.0f, bx + kCaptionButtonWidth, kCaptionHeight),
                       static_cast<uint16_t>(close ? 1000 : 1001), 0};
     cap_hit.name = close ? L"Close" : L"Minimize";
     g.hits.push_back(std::move(cap_hit));
   };
+  // Language switch as a compact segmented control in the caption bar
+  // (Aqua HIG: segmented controls live in the unified chrome, never floating
+  // as stray chips above the page content).
+  if (!g.uninstall && !g.busy && g.plan.locales.size() > 1) {
+    const int mat = g.theme.design_material;
+    const bool aqua = mat == 7 && !g.hc && g.aquaClear && g.aquaBlue;
+    const float pill_h = 22.0f;
+    const float pill_y = (kCaptionHeight - pill_h) * 0.5f;
+    const float radius = (mat == 11 || g.theme.corner == 0) ? 0.0f
+                       : aqua ? 4.0f : 10.0f;
+    const std::wstring label = optional_label("common.language", L"Language");
+    const float label_w = text_width(label, g.captionFmt.Get());
+    float widths[8]{};
+    size_t count = std::min<size_t>(g.plan.locales.size(), 8);
+    float total = 0.0f;
+    for (size_t i = 0; i < count; ++i) {
+      widths[i] = std::max(32.0f,
+                           text_width(locale_short_label(g.plan.locales[i].locale_id),
+                                      g.captionFmt.Get()) + 14.0f);
+      total += widths[i] + 2.0f;
+    }
+    const float right_edge = g.width - kCaptionButtonWidth * 2.0f - 12.0f;
+    const bool show_label = right_edge - total - label_w - 8.0f > caption_text_x + 40.0f;
+    const float row_right = right_edge - (show_label ? label_w + 8.0f : 0.0f);
+    if (show_label) {
+      draw_text(label, g.captionFmt.Get(),
+                D2D1::RectF(row_right - total - label_w - 8.0f, pill_y,
+                            row_right - total - 4.0f, pill_y + pill_h),
+                g.mutedBrush.Get(), false, true);
+    }
+    float px = row_right - total;
+    for (size_t i = 0; i < count; ++i) {
+      const D2D1_RECT_F rect = D2D1::RectF(px, pill_y, px + widths[i], pill_y + pill_h);
+      const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(rect, radius, radius);
+      const bool active = i == g.locale_index;
+      if (aqua) {
+        ID2D1LinearGradientBrush* ramp = active ? g.aquaBlue.Get() : g.aquaClear.Get();
+        ramp->SetStartPoint(D2D1::Point2F(0.0f, pill_y));
+        ramp->SetEndPoint(D2D1::Point2F(0.0f, pill_y + pill_h));
+        g.rt->FillRoundedRectangle(rr, ramp);
+        g.rt->DrawRoundedRectangle(rr, active ? g.aquaBlueEdge.Get() : g.aquaEdge.Get(), 1.0f);
+      } else {
+        g.rt->FillRoundedRectangle(rr, active ? g.accentBrush.Get() : g.surfaceAltBrush.Get());
+        g.rt->DrawRoundedRectangle(rr, g.borderBrush.Get(), active ? 0.0f : 1.0f);
+      }
+      draw_text(locale_short_label(g.plan.locales[i].locale_id), g.captionFmt.Get(), rect,
+                active ? (aqua && g.aquaInk ? g.aquaInk.Get() : g.onAccentBrush.Get())
+                       : g.textBrush.Get(), true, true);
+      HitTarget hit{rect, 1007, static_cast<uint32_t>(i + 1)};
+      hit.name = L"Language: " + utf8_to_wide(g.plan.locales[i].locale_id) +
+                 (active ? L" (current)" : L"");
+      g.hits.push_back(std::move(hit));
+      px += widths[i] + 2.0f;
+    }
+  }
   caption_button(g.width - kCaptionButtonWidth, true, 1000);
   caption_button(g.width - kCaptionButtonWidth * 2.0f, false, 1001);
 
@@ -2625,6 +4030,23 @@ void copy_error_details() {
 // Flow control
 // ---------------------------------------------------------------------------
 
+// Drag scene runs on a 5 ms timer with 1 ms system resolution so the held
+// icon and return flight never stutter on the coalescing 16 ms tick;
+// anywhere else the gentle 16 ms timer (and default resolution) returns.
+// timeBeginPeriod is process-wide, hence the strict pairing; call sites are
+// go_scene, initial-scene setup, and every exit path out of run_ui.
+void set_drag_timer_fast(bool want_fast) {
+  if (want_fast && !g.dragTimerFast) {
+    timeBeginPeriod(1);
+    if (g.hwnd) SetTimer(g.hwnd, 1, 5, nullptr);
+    g.dragTimerFast = true;
+  } else if (!want_fast && g.dragTimerFast) {
+    timeEndPeriod(1);
+    if (g.hwnd) SetTimer(g.hwnd, 1, 16, nullptr);
+    g.dragTimerFast = false;
+  }
+}
+
 void go_scene(uint16_t id) {
   if (id != g.scene) {
     g.sceneT = g.reduced ? 1.0f : 0.0f;
@@ -2632,6 +4054,15 @@ void go_scene(uint16_t id) {
       g.licenseScroll = 0.0f;
       g.licenseDragging = false;
     }
+    g.dragActive = false;
+    g.dragLift = 0.0f;
+    g.dragAttract = 0.0f;
+    g.dragReturnT = 1.0f;
+    g.dragVelX = g.dragVelY = 0.0f;
+    g.dragDispX = g.dragDispY = 0.0f;
+    g.dragGrabDX = g.dragGrabDY = 0.0f;
+    g.dragTime = 0.0f;
+    set_drag_timer_fast(id == kSceneDrag && !g.uninstall);
   }
   if (id == kSceneOptions && !g.uninstall) refresh_preflight();
   g.scene = id;
@@ -2812,11 +4243,13 @@ bool launch_after_install() {
 
 void start_install() {
   if (g.busy) return;
-  refresh_preflight();
-  if (!g.preflightError.empty()) {
-    log_line(L"ui: preflight blocked install: " + g.preflightError);
-    if (g.hwnd) InvalidateRect(g.hwnd, nullptr, FALSE);
-    return;
+  if (!g.repairMode) {
+    refresh_preflight();
+    if (!g.preflightError.empty()) {
+      log_line(L"ui: preflight blocked install: " + g.preflightError);
+      if (g.hwnd) InvalidateRect(g.hwnd, nullptr, FALSE);
+      return;
+    }
   }
   g.busy = true;
   g.done = false;
@@ -2864,7 +4297,9 @@ void start_install() {
       if (!PostMessageW(g.hwnd, kMsgProgressFile, 0, reinterpret_cast<LPARAM>(msg))) delete msg;
     };
     p.cancelled = []() { return g.cancelFlag.load(); };
-    auto* result = new InstallResult(run_install(g.plan, g.archive, opts, p));
+    auto* result = new InstallResult(g.repairMode
+                                         ? repair_install(g.plan, g.archive, opts, p)
+                                         : run_install(g.plan, g.archive, opts, p));
     PostMessageW(g.hwnd, kMsgDone, 1, reinterpret_cast<LPARAM>(result));
   });
 }
@@ -2921,6 +4356,10 @@ void finish_install(const InstallResult& r) {
     g.shown = 1.0f;
     g.done = true;
     g.exitCode = 0;
+    if (g.repairMode && !r.message.empty()) {
+      g.statusText = r.message;
+      g.statusUntil = now_ms() + 15000.0;
+    }
     if (g.closeWhenDone) {
       DestroyWindow(g.hwnd);
       return;
@@ -2980,6 +4419,51 @@ void request_close() {
 }
 
 bool browse_for_folder();
+
+// The uninstaller has no payload archive, so its maintenance Repair button
+// delegates to a Setup program found next to the install (the install folder
+// itself, then its parent) that carries an embedded XWI_PLAN.
+bool looks_like_setup_exe(const std::wstring& path) {
+  HMODULE mod = LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_AS_DATAFILE);
+  if (!mod) return false;
+  HRSRC res = FindResourceW(mod, L"XWI_PLAN", RT_RCDATA);
+  FreeLibrary(mod);
+  return res != nullptr;
+}
+
+void launch_setup_repair() {
+  const std::wstring install_dir = g.cfg.install_dir;
+  const std::wstring dirs[] = {install_dir, parent_dir(install_dir)};
+  for (const std::wstring& dir : dirs) {
+    if (dir.empty()) continue;
+    WIN32_FIND_DATAW found{};
+    const HANDLE find = FindFirstFileW((dir + L"\\*.exe").c_str(), &found);
+    if (find == INVALID_HANDLE_VALUE) continue;
+    bool launched = false;
+    do {
+      if (found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+      const std::wstring name = found.cFileName;
+      if (_wcsicmp(name.c_str(), L"unins000.exe") == 0) continue;
+      const std::wstring candidate = dir + L"\\" + name;
+      if (!looks_like_setup_exe(candidate)) continue;
+      std::wstring params = L"--repair ";
+      if (!g.cfg.uninstall_options.sandbox && g.data.scope == kScopeMachine) params += L"/ALLUSERS ";
+      params += L"/D=\"" + install_dir + L"\"";
+      const HINSTANCE rc = ShellExecuteW(nullptr, L"open", candidate.c_str(), params.c_str(),
+                                         nullptr, SW_SHOWNORMAL);
+      launched = rc && reinterpret_cast<INT_PTR>(rc) > 32;
+      if (launched) break;
+    } while (FindNextFileW(find, &found));
+    FindClose(find);
+    if (launched) {
+      if (g.hwnd) DestroyWindow(g.hwnd);
+      return;
+    }
+  }
+  g.statusText = L"Repair needs the original Setup program. Run it with --repair to restore this installation.";
+  g.statusUntil = now_ms() + 8000.0;
+  if (g.hwnd) InvalidateRect(g.hwnd, nullptr, FALSE);
+}
 
 void on_action(uint16_t action) {
   switch (action) {
@@ -3058,6 +4542,31 @@ void on_action(uint16_t action) {
       g.failed = false;
       go_scene(g.uninstall ? scene_or(kSceneUninstall, welcome_scene()) : options_scene());
       break;
+    case kActionRepair:
+      if (g.uninstall) {
+        launch_setup_repair();
+      } else {
+        start_install();  // dispatches to repair_install in repair mode
+      }
+      break;
+    case kActionGotoUninstall:
+      go_scene(kSceneUninstall);
+      break;
+    case kActionUninstallNow: {
+      std::wstring dir = g.installDir;
+      while (dir.size() > 3 && (dir.back() == L'\\' || dir.back() == L'/')) dir.pop_back();
+      const std::wstring unins = dir + L"\\unins000.exe";
+      const HINSTANCE rc =
+          ShellExecuteW(nullptr, L"open", unins.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+      if (!rc || reinterpret_cast<INT_PTR>(rc) <= 32) {
+        g.statusText = L"Could not find the uninstaller next to the installed app.";
+        g.statusUntil = now_ms() + 5000.0;
+        if (g.hwnd) InvalidateRect(g.hwnd, nullptr, FALSE);
+      } else if (g.hwnd) {
+        DestroyWindow(g.hwnd);
+      }
+      break;
+    }
     default:
       break;
   }
@@ -3085,6 +4594,127 @@ void update_animation() {
     g.sceneT = std::min(1.0f, g.sceneT + dt_ms / enter_ms);
   }
   if (g.reduced) g.sceneT = 1.0f;
+
+  // Drag-install feel: while held, the icon IS the pointer's object — its
+  // centre is the clamped pointer position every frame (no trailing copy,
+  // no spring lag). follow_stiffness/damping tokens now shape only the
+  // velocity smoothing that feeds tilt, so authors can still tune feel
+  // without reintroducing positional lag. A miss flies home on the theme
+  // curve. Reduced motion snaps everything to its target.
+  if (g.scene == kSceneDrag && !g.uninstall) {
+    g.dragTime += static_cast<float>(dt);
+    // Icon half-size for clamping (lift scale included generously).
+    const float half = std::max(36.0f, (g.theme.drag_icon_size > 0
+                                            ? static_cast<float>(g.theme.drag_icon_size)
+                                            : 128.0f * (g.theme.type_logo > 0.0f
+                                                          ? g.theme.type_logo / 30.0f
+                                                          : 1.0f)) *
+                                           0.62f);
+    auto clamp_target = [half](float v, float lo, float hi) {
+      return hi > lo ? std::clamp(v, lo, hi) : v;
+    };
+    const float lift_target = g.dragActive ? 1.0f : 0.0f;
+    if (g.reduced) {
+      g.dragLift = lift_target;
+      g.dragAttract = 0.0f;
+      g.dragReturnT = 1.0f;
+      g.dragVelX = g.dragVelY = 0.0f;
+      if (g.dragActive) {
+        g.dragDispX = clamp_target(g.dragX - g.dragGrabDX, half, g.width - half);
+        g.dragDispY = clamp_target(g.dragY - g.dragGrabDY, kCaptionHeight + half, g.height - half);
+      } else if (g.dragHomeX != 0.0f || g.dragHomeY != 0.0f) {
+        g.dragDispX = g.dragHomeX;
+        g.dragDispY = g.dragHomeY;
+      }
+    } else {
+      const float ease_ms = std::max(1.0f, static_cast<float>(g.theme.hover_ms) * 1.4f);
+      const float step = dt_ms / ease_ms;
+      g.dragLift += std::clamp(lift_target - g.dragLift, -step, step);
+      float target_x = g.dragHomeX;
+      float target_y = g.dragHomeY;
+      if (g.dragActive) {
+        target_x = g.dragX - g.dragGrabDX;
+        target_y = g.dragY - g.dragGrabDY;
+        g.dragReturnT = 1.0f;
+      } else if (g.dragReturnT < 1.0f) {
+        g.dragReturnT = std::min(1.0f, g.dragReturnT + dt_ms / 380.0f);
+        const float e = std::clamp(curve_ease(g.theme.curve, g.dragReturnT), 0.0f, 1.0f);
+        g.dragDispX = g.dragReturnFromX + (g.dragHomeX - g.dragReturnFromX) * e;
+        g.dragDispY = g.dragReturnFromY + (g.dragHomeY - g.dragReturnFromY) * e;
+        g.dragLift = g.dragReturnFromLift * (1.0f - e);
+        target_x = g.dragDispX;
+        target_y = g.dragDispY;
+      }
+      // Folder magnetism (token-driven): inside the radius the target blends
+      // toward the folder centre; attraction also pulses the folder.
+      float attract_target = 0.0f;
+      if (g.dragActive && g.dragRectsReady && g.dragHomeX != 0.0f &&
+          g.theme.drag_magnet_strength > 0.0f && g.theme.drag_magnet_radius > 0.0f) {
+        const float fcx = (g.dragFolderRect.left + g.dragFolderRect.right) * 0.5f;
+        const float fcy = (g.dragFolderRect.top + g.dragFolderRect.bottom) * 0.5f;
+        const float dx = target_x - fcx;
+        const float dy = target_y - fcy;
+        const float dist = std::sqrt(dx * dx + dy * dy);
+        const float radius =
+            std::max(40.0f, (g.dragFolderRect.right - g.dragFolderRect.left) *
+                                g.theme.drag_magnet_radius);
+        if (dist < radius && dist > 0.001f) {
+          attract_target = 1.0f - dist / radius;
+          const float pull = attract_target * attract_target *
+                             g.theme.drag_magnet_strength;
+          target_x += (fcx - target_x) * pull;
+          target_y += (fcy - target_y) * pull;
+        } else if (dist <= 0.001f) {
+          attract_target = 1.0f;
+        }
+      }
+      g.dragAttract += std::clamp(attract_target - g.dragAttract, -step, step);
+      // Never chase outside the client area or under the caption strip —
+      // the held icon overflowing the window read as a broken capture.
+      target_x = clamp_target(target_x, half, g.width - half);
+      target_y = clamp_target(target_y, kCaptionHeight + half, g.height - half);
+      if (g.dragActive) {
+        // Direct follow: the rendered centre is the (already magnet-blended,
+        // clamped) pointer target. Zero positional lag — the icon cannot
+        // detach from the hand or read as a trailing copy. Velocity is
+        // derived from raw pointer samples and smoothed; its time constant
+        // comes from the tokens (stiff/damped → snappier tilt response),
+        // which is the ONLY place follow_* still affect feel.
+        const float stiff = std::clamp(g.theme.drag_follow_stiffness, 1.0f, 4000.0f);
+        const float damp = std::clamp(g.theme.drag_follow_damping, 0.0f, 400.0f);
+        const double now_ms_d = now_ms();
+        const double span_ms = now_ms_d - g.dragPrevT;
+        if (span_ms >= 1.0 && span_ms <= 250.0) {
+          const float span_s = static_cast<float>(span_ms) / 1000.0f;
+          const float raw_vx = (target_x - g.dragPrevX) / span_s;
+          const float raw_vy = (target_y - g.dragPrevY) / span_s;
+          // First-order smoothing; tau ≈ c/k seconds (critically damped
+          // tokens 1200/64 → ~53 ms, calm but responsive tilt).
+          const float tau = std::clamp(damp / stiff, 0.004f, 0.5f);
+          const float alpha = 1.0f - std::exp(-static_cast<float>(dt) / tau);
+          g.dragVelX += (raw_vx - g.dragVelX) * alpha;
+          g.dragVelY += (raw_vy - g.dragVelY) * alpha;
+        } else {
+          // Long pause: decay velocity so tilt settles instead of freezing.
+          const float decay = std::exp(-static_cast<float>(dt) / 0.08f);
+          g.dragVelX *= decay;
+          g.dragVelY *= decay;
+        }
+        g.dragPrevX = target_x;
+        g.dragPrevY = target_y;
+        g.dragPrevT = now_ms_d;
+        g.dragDispX = target_x;
+        g.dragDispY = target_y;
+      } else if (g.dragReturnT >= 1.0f) {
+        // Parked at home: pose is home, velocity rests at zero.
+        g.dragDispX = target_x;
+        g.dragDispY = target_y;
+        g.dragVelX = 0.0f;
+        g.dragVelY = 0.0f;
+      }
+      // (Return flight already interpolated dragDispX/Y above.)
+    }
+  }
 
   // Smoothed hover fade and press feedback driven by motion.hover_ms/press_ms.
   if (g.reduced) {
@@ -3636,19 +5266,53 @@ LRESULT CALLBACK wnd_proc(HWND window, UINT message, WPARAM wparam, LPARAM lpara
       if (g.dpi == 0) g.dpi = 96;
       apply_dwm();
       g.lastTick = now_ms();
-      SetTimer(window, 1, 16, nullptr);
+      // (Initial drag scenes requested the 5 ms timer before the window
+      // existed; honour it instead of forcing the gentle 16 ms tick.)
+      SetTimer(window, 1, g.dragTimerFast ? 5 : 16, nullptr);
       return 0;
 
-    case WM_TIMER:
+    case WM_TIMER: {
       update_animation();
-      render();
+      // Repaint only when something visible is in motion or state changed.
+      // Idle scenes cost ~nothing instead of a full software repaint per
+      // tick (which also starved input and read as drag lag).
+      const bool animating =
+          g.sceneT < 1.0f || g.brandingAlpha < 0.999f ||
+          (g.hover >= 0 && g.hoverT < 0.999f) ||
+          (g.pressIndex >= 0 && g.pressT > 0.001f) ||
+          std::fabs(g.shown - g.fraction) > 0.0005f ||
+          (g.statusUntil > 0.0 && now_ms() < g.statusUntil) ||
+          g.dragActive || g.dragReturnT < 1.0f || g.dragLift > 0.001f ||
+          g.dragDispX != g.lastDragDispX || g.dragDispY != g.lastDragDispY ||
+          // Resting drag poster: flow dashes/sway repaint at ~20 fps max,
+          // not every 5 ms tick — idle life without burning a core.
+          (g.scene == kSceneDrag && !g.uninstall && !g.reduced &&
+           g.theme.drag_motion_amount > 0.001f &&
+           (g.lastDragTime < 0.0f || g.dragTime - g.lastDragTime >= 0.05f));
+      // Throttle synchronous drag repaints to ~250 Hz; WM_MOUSEMOVE shares
+      // this budget so input cannot stack a second full paint on each tick.
+      if (g.dragActive && animating && now_ms() - g.lastDragPaint < 4.0) return 0;
+      if (g.dirty || animating) {
+        render();
+        g.dirty = false;
+        g.lastDragDispX = g.dragDispX;
+        g.lastDragDispY = g.dragDispY;
+        g.lastDragTime = g.dragTime;
+        g.lastDragPaint = now_ms();
+      }
       return 0;
+    }
 
     case WM_PAINT: {
       PAINTSTRUCT paint{};
       BeginPaint(window, &paint);
       render();
       EndPaint(window, &paint);
+      g.dirty = false;
+      g.lastDragDispX = g.dragDispX;
+      g.lastDragDispY = g.dragDispY;
+      g.lastDragTime = g.dragTime;
+      g.lastDragPaint = now_ms();
       return 0;
     }
 
@@ -3792,6 +5456,24 @@ LRESULT CALLBACK wnd_proc(HWND window, UINT message, WPARAM wparam, LPARAM lpara
         g.licenseDragY = y;
         return 0;
       }
+      if (g.dragActive) {
+        g.dragX = x;
+        g.dragY = y;
+        // Advance the drag pose on input (direct 1:1 follow) and paint
+        // immediately within the same ~4 ms budget as the 5 ms timer, so
+        // input never queues a second full repaint per message.
+        update_animation();
+        const double t = now_ms();
+        if (t - g.lastDragPaint >= 4.0) {
+          render();
+          g.dirty = false;
+          g.lastDragDispX = g.dragDispX;
+          g.lastDragDispY = g.dragDispY;
+          g.lastDragTime = g.dragTime;
+          g.lastDragPaint = t;
+        }
+        return 0;
+      }
       const int hit = hit_at(x, y);
       if (hit != g.hover) {
         g.hover = hit;
@@ -3808,7 +5490,10 @@ LRESULT CALLBACK wnd_proc(HWND window, UINT message, WPARAM wparam, LPARAM lpara
     }
 
     case WM_MOUSELEAVE:
-      if (g.hover != -1) {
+      // While mouse capture is held, the pointer belongs to the drag and
+      // WM_MOUSELEAVE must not cancel it (without ReleaseCapture and a
+      // return-home animation the icon would freeze at its lifted pose).
+      if (!g.dragActive && g.hover != -1) {
         g.hover = -1;
         g.hoverIndex = -1;
         InvalidateRect(window, nullptr, FALSE);
@@ -3819,6 +5504,28 @@ LRESULT CALLBACK wnd_proc(HWND window, UINT message, WPARAM wparam, LPARAM lpara
       const float scale = static_cast<float>(g.renderDpi) / 96.0f;
       const float x = GET_X_LPARAM(lparam) / scale;
       const float y = GET_Y_LPARAM(lparam) / scale;
+      if (g.scene == kSceneDrag && !g.uninstall && !g.busy && g.dragRectsReady &&
+          point_in_rect(x, y, g.dragAppRect)) {
+        g.dragActive = true;
+        g.dragX = x;
+        g.dragY = y;
+        // Grab where the icon was touched (no jump to the cursor point) and
+        // seed the smoothed pose at home so the spring starts from rest.
+        const float hcx = (g.dragAppRect.left + g.dragAppRect.right) * 0.5f;
+        const float hcy = (g.dragAppRect.top + g.dragAppRect.bottom) * 0.5f;
+        g.dragGrabDX = x - hcx;
+        g.dragGrabDY = y - hcy;
+        g.dragDispX = hcx;
+        g.dragDispY = hcy;
+        g.dragVelX = g.dragVelY = 0.0f;
+        g.dragPrevX = hcx;
+        g.dragPrevY = hcy;
+        g.dragPrevT = now_ms();
+        g.dragReturnT = 1.0f;
+        SetCapture(window);
+        InvalidateRect(window, nullptr, FALSE);
+        return 0;
+      }
       const int hit = hit_at(x, y);
       if (g.scene == kSceneLicense && hit < 0 && in_license_box(x, y)) {
         g.licenseDragging = true;
@@ -3835,6 +5542,32 @@ LRESULT CALLBACK wnd_proc(HWND window, UINT message, WPARAM wparam, LPARAM lpara
     case WM_LBUTTONUP: {
       if (g.licenseDragging) {
         g.licenseDragging = false;
+        return 0;
+      }
+      if (g.dragActive) {
+        g.dragActive = false;
+        ReleaseCapture();
+        const float drag_scale = static_cast<float>(g.renderDpi) / 96.0f;
+        const float drop_x = GET_X_LPARAM(lparam) / drag_scale;
+        const float drop_y = GET_Y_LPARAM(lparam) / drag_scale;
+        g.dragX = drop_x;
+        g.dragY = drop_y;
+        if (drag_icon_over_folder()) {
+          HitTarget drop{};
+          drop.action = kActionInstall;
+          activate_target(drop);
+        } else if (!g.reduced) {
+          // Miss: fly the icon home from wherever the spring left it.
+          g.dragReturnFromX = g.dragDispX;
+          g.dragReturnFromY = g.dragDispY;
+          g.dragReturnFromLift = g.dragLift;
+          g.dragReturnT = 0.0f;
+          g.dragVelX = g.dragVelY = 0.0f;
+        } else {
+          g.dragDispX = g.dragHomeX;
+          g.dragDispY = g.dragHomeY;
+        }
+        InvalidateRect(window, nullptr, FALSE);
         return 0;
       }
       const float scale = static_cast<float>(g.renderDpi) / 96.0f;
@@ -4091,6 +5824,56 @@ Plan build_uninstall_plan(const UninstallData& data, bool incomplete, std::wstri
 // Entry
 // ---------------------------------------------------------------------------
 
+// Appends the runtime-built maintenance scene (id 6) used by --repair in both
+// setup and uninstaller modes, injecting English fallbacks for its strings
+// into the active locale (older plans/locales stay readable, like the other
+// optional runtime strings).
+void add_maintenance_scene(bool uninstall_mode) {
+  if (g.plan.scene(kSceneMaintenance)) return;
+  const auto ensure = [&](const char* key, const std::string& fallback) {
+    const uint32_t id = string_id(key);
+    if (!g.locale.lookup(id)) g.locale.strings.emplace_back(id, fallback);
+  };
+  const std::string name8 = wide_to_utf8(utf8_to_wide(g.plan.meta.name));
+  ensure("maintenance.title",
+         uninstall_mode ? ("Maintain " + name8) : ("Repair " + name8));
+  ensure("maintenance.body",
+         uninstall_mode
+             ? "Repair runs the original Setup program to restore missing or damaged files."
+             : "Missing or damaged files will be restored from the Setup archive. Nothing else changes.");
+  ensure("maintenance.repair", "Repair");
+  ensure("maintenance.uninstall", "Uninstall");
+  ensure("failure.close", "Close");
+  std::sort(g.locale.strings.begin(), g.locale.strings.end(),
+            [](const auto& a, const auto& b) { return a.first < b.first; });
+
+  const auto text = [](const char* key) {
+    Element e;
+    e.kind = kElemText;
+    e.has_text = true;
+    e.text_id = string_id(key);
+    return e;
+  };
+  const auto button = [](const char* key, uint16_t action) {
+    Element e;
+    e.kind = kElemButton;
+    e.has_text = true;
+    e.text_id = string_id(key);
+    e.action = action;
+    return e;
+  };
+  Scene scene;
+  scene.id = kSceneMaintenance;
+  scene.layout = kLayoutSplit;
+  scene.elements.push_back(text("maintenance.title"));
+  scene.elements.push_back(text("maintenance.body"));
+  scene.elements.push_back(button("maintenance.repair", kActionRepair));
+  scene.elements.push_back(button("maintenance.uninstall",
+                                  uninstall_mode ? kActionGotoUninstall : kActionUninstallNow));
+  scene.elements.push_back(button("failure.close", kActionCancel));
+  g.plan.scenes.push_back(std::move(scene));
+}
+
 void ui_mark_entry() {
   if (g.entryTick == 0.0) g.entryTick = now_ms();
 }
@@ -4148,8 +5931,13 @@ int run_ui(HINSTANCE instance, const UiConfig& config) {
   for (const Op& op : g.plan.ops) {
     if (op.code == kOpShortcut && op.option_id != 0) {
       g.checks[op.option_id] = (op.flags & kOpFlagOptionDefaultOn) != 0;
+    } else if (op.code == kOpWriteFile && op.option_id != 0) {
+      g.checks[op.option_id] = (op.flags & kOpFlagComponentDefaultOn) != 0;
     }
   }
+  g.repairMode = config.repair;
+  g.maintenanceMode = config.maintenance;
+  if (g.repairMode || g.maintenanceMode) add_maintenance_scene(g.uninstall);
   g.snapshotMode = !config.snapshot_path.empty();
   g.installDir = display_install_dir();
   g.installFolderName = path_leaf(g.installDir);
@@ -4178,7 +5966,7 @@ int run_ui(HINSTANCE instance, const UiConfig& config) {
   }
 
   read_system_state();
-  if (!g.uninstall) {
+  if (!g.uninstall && !g.repairMode) {
     if (!g.snapshotMode) detect_existing_install();
     refresh_preflight();
   }
@@ -4188,16 +5976,25 @@ int run_ui(HINSTANCE instance, const UiConfig& config) {
   }
   if (g.entryTick > 0.0) log_line(format(L"ui: formats ready at %.1f ms", now_ms() - g.entryTick));
 
-  if (config.initial_screen != 0) {
+  // Validate an explicit --screen against the actual plan: a Studio
+  // preview or --screen 1 against a drag plan (which has no scene 1) must
+  // show its first real scene, not a blank canvas with g.scene out of sync.
+  if (config.initial_screen != 0 && g.plan.scene(static_cast<uint16_t>(config.initial_screen))) {
     g.scene = static_cast<uint16_t>(config.initial_screen);
+  } else if ((g.repairMode || g.maintenanceMode) && g.plan.scene(kSceneMaintenance)) {
+    g.scene = kSceneMaintenance;
   } else if (g.uninstall) {
     g.scene = scene_or(kSceneUninstall, scene_or(kSceneFailure, first_scene()));
   } else {
     g.scene = scene_or(kSceneWelcome, scene_or(kSceneOptions, first_scene()));
   }
+  // The very first frame may already be the drag scene (drag previews and
+  // --screen 11); go_scene handles later transitions.
+  set_drag_timer_fast(g.scene == kSceneDrag && !g.uninstall);
 
   if (!config.snapshot_path.empty()) {
     const int status = render_snapshot(config.snapshot_path);
+    set_drag_timer_fast(false);
     CoUninitialize();
     return status;
   }
@@ -4214,6 +6011,7 @@ int run_ui(HINSTANCE instance, const UiConfig& config) {
   window_class.hIconSm = icon;
   window_class.lpszClassName = L"XwiRuntimeWindow";
   if (!RegisterClassExW(&window_class)) {
+    set_drag_timer_fast(false);
     CoUninitialize();
     return 1603;
   }
@@ -4264,6 +6062,7 @@ int run_ui(HINSTANCE instance, const UiConfig& config) {
                            static_cast<int>(width), static_cast<int>(height), nullptr, nullptr,
                            instance, nullptr);
   if (!g.hwnd) {
+    set_drag_timer_fast(false);
     CoUninitialize();
     return 1603;
   }
@@ -4292,6 +6091,7 @@ int run_ui(HINSTANCE instance, const UiConfig& config) {
     log_line(wrote ? L"ui: a11y probe written" : L"ui: a11y probe write failed");
     DestroyWindow(g.hwnd);
     discard_device();
+    set_drag_timer_fast(false);
     CoUninitialize();
     return wrote ? 0 : 3;
   }
@@ -4309,6 +6109,7 @@ int run_ui(HINSTANCE instance, const UiConfig& config) {
   // Release D2D/WIC COM objects while COM is still initialized; the global
   // `g` destructor runs after CoUninitialize and would tear down WIC there.
   discard_device();
+  set_drag_timer_fast(false);
 
   if (g.uninstall && g.done) {
     schedule_self_delete(exe_path(), g.cfg.install_dir, g.cfg.uninstall_options.sandbox);

@@ -1,6 +1,6 @@
 # Deterministic visual regression for the installer runtime.
 #
-# Builds three preset variants of the sample project into temp folders, asks
+# Builds all preset variants of the sample project into temp folders, asks
 # the real stub for offscreen `--snapshot` frames across scenes, DPIs,
 # minimum size, high contrast, reduced motion and the built-in uninstaller,
 # and pixel-diffs the results against the committed PNG baselines under
@@ -121,8 +121,15 @@ $commonCases = @(
     @{ Name = 'options'; Args = @('--screen', '3') },
     @{ Name = 'progress'; Args = @('--screen', '4', '--snapshot-progress', '2:62') },
     @{ Name = 'finish'; Args = @('--screen', '5') },
-    @{ Name = 'failure'; Args = @('--screen', '8') }
+    @{ Name = 'failure'; Args = @('--screen', '8') },
+    @{ Name = 'maintenance'; Args = @('--repair', '--screen', '6') }
 )
+
+# Every shipped preset (mirrors PRESET_NAMES in crates/xwi-format/src/theme.rs).
+$allPresets = @('neutral', 'paper', 'mint', 'ocean', 'blossom', 'sunset', 'quiet-dark', 'midnight', 'forest', 'ember', 'graphite', 'aurora', 'vivid')
+# Y2K collection: representative scenes that exercise each material grammar.
+$y2kPresets = @('aqua', 'luna', 'bondi', 'chrome-y2k', 'cyber-y2k', 'millennium')
+$y2kCases = @($commonCases[0], $commonCases[1])
 $neutralExtra = @(
     @{ Name = 'welcome-144dpi'; Args = @('--screen', '1', '--snapshot-dpi', '144') },
     @{ Name = 'options-192dpi'; Args = @('--screen', '3', '--snapshot-dpi', '192') },
@@ -175,7 +182,7 @@ try {
     Push-Location $root
     try {
         $setups = @{}
-        foreach ($preset in @('neutral', 'quiet-dark', 'vivid')) {
+        foreach ($preset in ($allPresets + $y2kPresets)) {
             $proj = Join-Path $work "proj-$preset"
             Copy-Item -Path (Join-Path $root 'specs\golden\sample') -Destination $proj -Recurse
             $themePath = Join-Path $proj 'theme.toml'
@@ -190,8 +197,32 @@ try {
             $setups[$preset] = $exe.FullName
         }
 
+        # macOS-feel styles on the neutral preset: pkg flow (rail + customize
+        # with one component) and the drag scene.
+        $macSetups = @{}
+        foreach ($style in @('pkg', 'drag')) {
+            $proj = Join-Path $work "proj-mac-$style"
+            Copy-Item -Path (Join-Path $root 'specs\golden\sample') -Destination $proj -Recurse
+            $manifestPath = Join-Path $proj 'xwi.toml'
+            $manifest = [IO.File]::ReadAllText($manifestPath)
+            $manifest = $manifest.Replace('[ui]', "[ui]`nstyle = `"$style`"")
+            # The sample's per-scene overrides target the windows scene set
+            # (scene 1/3 do not exist in drag style); drop them for mac builds.
+            $manifest = [regex]::Replace($manifest, '(?ms)^\[scenes.*?^(?=\[\[shortcuts\])', '')
+            if ($style -eq 'pkg') {
+                $manifest += "`n[[components]]`nid = `"extras`"`nname = `"Extras & docs`"`nfiles = [`"docs/readme.txt`", `"docs/deep/notes.txt`"]`n"
+            }
+            [IO.File]::WriteAllText($manifestPath, $manifest, (New-Object System.Text.UTF8Encoding($false)))
+            $dist = Join-Path $work "dist-mac-$style"
+            & cargo run -q -p xwi -- build --manifest $manifestPath --no-sign --out $dist | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw "xwi build failed for mac style $style" }
+            $exe = Get-ChildItem -Path $dist -Filter '*-Setup-*.exe' | Select-Object -First 1
+            if (-not $exe) { throw "no setup exe built for mac style $style" }
+            $macSetups[$style] = $exe.FullName
+        }
+
         # Build the case list and render every snapshot to a temp BMP.
-        foreach ($preset in @('neutral', 'quiet-dark', 'vivid')) {
+        foreach ($preset in $allPresets) {
             $exe = $setups[$preset]
             foreach ($case in $commonCases) {
                 $bmp = Join-Path $work "$preset-$($case.Name).bmp"
@@ -206,6 +237,59 @@ try {
                     Invoke-Process $exe $snapArgs "$preset $($case.Name) snapshot"
                     Test-Snapshot $preset $case.Name $bmp
                 }
+            }
+        }
+
+        foreach ($preset in $y2kPresets) {
+            $exe = $setups[$preset]
+            foreach ($case in $y2kCases) {
+                $bmp = Join-Path $work "$preset-$($case.Name).bmp"
+                $snapArgs = @('--snapshot', $bmp, '--snapshot-dark') + $case.Args
+                Invoke-Process $exe $snapArgs "$preset $($case.Name) snapshot"
+                Test-Snapshot $preset $case.Name $bmp
+            }
+        }
+
+        $macCases = @{
+            pkg = @(
+                @{ Name = 'pkg-welcome'; Args = @('--screen', '1') },
+                @{ Name = 'pkg-destination'; Args = @('--screen', '3') },
+                @{ Name = 'pkg-customize'; Args = @('--screen', '10') },
+                @{ Name = 'pkg-progress'; Args = @('--screen', '4', '--snapshot-progress', '2:62') }
+            )
+            drag = @(
+                @{ Name = 'drag-install'; Args = @('--screen', '11') },
+                @{ Name = 'drag-min'; Args = @('--screen', '11', '--snapshot-size', '640x480') }
+            )
+        }
+        foreach ($style in @('pkg', 'drag')) {
+            foreach ($case in $macCases[$style]) {
+                $bmp = Join-Path $work "neutral-$($case.Name).bmp"
+                $snapArgs = @('--snapshot', $bmp, '--snapshot-dark') + $case.Args
+                Invoke-Process $macSetups[$style] $snapArgs "mac $style $($case.Name) snapshot"
+                Test-Snapshot 'neutral' $case.Name $bmp
+            }
+        }
+
+        # Curated design directions: one representative per composition/material
+        # family (editorial paper, band frosted, ink, mono, floating-card mica).
+        $designDirections = @('win11', 'broadsheet', 'folio', 'noir', 'terminal', 'fjord')
+        foreach ($direction in $designDirections) {
+            $proj = Join-Path $work "proj-design-$direction"
+            Copy-Item -Path (Join-Path $root 'specs\golden\sample') -Destination $proj -Recurse
+            $themePath = Join-Path $proj 'theme.toml'
+            $themeText = [IO.File]::ReadAllText($themePath)
+            $themeText = [regex]::Replace($themeText, '(?m)^preset\s*=\s*"[^"]*"', "preset = `"$direction`"")
+            [IO.File]::WriteAllText($themePath, $themeText, (New-Object System.Text.UTF8Encoding($false)))
+            $dist = Join-Path $work "dist-design-$direction"
+            & cargo run -q -p xwi -- build --manifest (Join-Path $proj 'xwi.toml') --no-sign --out $dist | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw "xwi build failed for design direction $direction" }
+            $exe = Get-ChildItem -Path $dist -Filter '*-Setup-*.exe' | Select-Object -First 1
+            foreach ($scene in @(1, 3)) {
+                $label = if ($scene -eq 1) { 'welcome' } else { 'options' }
+                $bmp = Join-Path $work "$direction-$label.bmp"
+                Invoke-Process $exe.FullName @('--snapshot', $bmp, '--snapshot-dark', '--screen', "$scene") "design $direction $label snapshot"
+                Test-Snapshot $direction $label $bmp
             }
         }
 

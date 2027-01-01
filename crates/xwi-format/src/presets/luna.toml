@@ -1,0 +1,61 @@
+# Windows XP "Luna" (2001): a cobalt gradient task pane on the left,
+# warm white content on the right, glossy rounded pill buttons.
+[palette]
+paper = "#DCE8F8"
+surface = "#FFFFFF"
+raised = "#EAF2FC"
+ink = "#103A73"
+muted = "#3E5F8C"
+line = "#9DBEE6"
+brand = "#2A68C8"
+good = "#3E8221"
+bad = "#B42318"
+on_brand = "#FFFFFF"
+
+[color]
+bg = "{palette.paper}"
+surface = "{palette.surface}"
+surface_alt = "{palette.raised}"
+text = "{palette.ink}"
+muted = "{palette.muted}"
+accent = "{palette.brand}"
+border = "{palette.line}"
+success = "{palette.good}"
+danger = "{palette.bad}"
+on_accent = "{palette.on_brand}"
+
+[type]
+display_scale = 1.0
+body_scale = 1.0
+caption_scale = 1.0
+weight_display = 600
+weight_body = 400
+
+[space]
+base = 8.0
+scale = 1.0
+
+[shape]
+control = 10
+card = 8
+
+[motion]
+enter_ms = 200
+exit_ms = 100
+curve = "ease-out"
+spring_stiffness = 180.0
+spring_damping = 28.0
+
+[chrome]
+backdrop = "gradient"
+corner = "round"
+
+[layout]
+density = "cozy"
+
+[design]
+composition = "luna-rail"
+material = "luna"
+type_voice = "humanist"
+min_install_ms = 1500
+min_stage_ms = 350

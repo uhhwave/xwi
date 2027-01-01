@@ -1,0 +1,57 @@
+[palette]
+paper = "#0D2440"
+surface = "#123154"
+raised = "#1B4070"
+ink = "#E8F1FB"
+muted = "#9DB9D8"
+line = "#3A6494"
+brand = "#7FD4FF"
+good = "#176B45"
+bad = "#B42318"
+on_brand = "#092036"
+
+[color]
+bg = "{palette.paper}"
+surface = "{palette.surface}"
+surface_alt = "{palette.raised}"
+text = "{palette.ink}"
+muted = "{palette.muted}"
+accent = "{palette.brand}"
+border = "{palette.line}"
+success = "{palette.good}"
+danger = "{palette.bad}"
+on_accent = "{palette.on_brand}"
+
+[type]
+display_scale = 1.0
+body_scale = 1.0
+caption_scale = 1.0
+weight_display = 700
+weight_body = 400
+
+[space]
+base = 7.0
+scale = 0.9
+
+[shape]
+control = 0
+card = 0
+
+[motion]
+enter_ms = 120
+exit_ms = 100
+curve = "ease-out"
+spring_stiffness = 160.0
+spring_damping = 26.0
+
+[chrome]
+backdrop = "solid"
+corner = "square"
+
+[layout]
+density = "compact"
+
+[design]
+composition = "editorial"
+material = "ink"
+type_voice = "mono"

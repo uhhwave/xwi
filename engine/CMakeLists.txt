@@ -86,6 +86,7 @@ target_link_libraries(xwi_rt PRIVATE
   oleaut32
   uuid
   propsys
+  winmm
 )
 
 if(MSVC)

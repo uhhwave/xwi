@@ -1,0 +1,57 @@
+[palette]
+paper = "#EEF3F6"
+surface = "#FFFFFF"
+raised = "#DFE8EE"
+ink = "#243440"
+muted = "#5F7180"
+line = "#CBD8E1"
+brand = "#356D9E"
+good = "#176B45"
+bad = "#B42318"
+on_brand = "#FFFFFF"
+
+[color]
+bg = "{palette.paper}"
+surface = "{palette.surface}"
+surface_alt = "{palette.raised}"
+text = "{palette.ink}"
+muted = "{palette.muted}"
+accent = "{palette.brand}"
+border = "{palette.line}"
+success = "{palette.good}"
+danger = "{palette.bad}"
+on_accent = "{palette.on_brand}"
+
+[type]
+display_scale = 1.0
+body_scale = 1.0
+caption_scale = 1.0
+weight_display = 600
+weight_body = 400
+
+[space]
+base = 10.0
+scale = 1.15
+
+[shape]
+control = 6
+card = 10
+
+[motion]
+enter_ms = 200
+exit_ms = 100
+curve = "ease-out"
+spring_stiffness = 160.0
+spring_damping = 26.0
+
+[chrome]
+backdrop = "mica"
+corner = "round"
+
+[layout]
+density = "relaxed"
+
+[design]
+composition = "editorial"
+material = "mica"
+type_voice = "humanist"

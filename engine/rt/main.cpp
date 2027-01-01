@@ -26,6 +26,7 @@ struct Args {
   bool allUsers = false;
   bool currentUser = false;
   bool uninstall = false;
+  bool repair = false;
   bool noShell = false;
   bool help = false;
   bool selftest = false;
@@ -110,6 +111,7 @@ void usage() {
       L"  --plan <file>      use a plan file instead of the embedded plan\n"
       L"  --root <dir>       dev preview (with --plan) or sandbox (without)\n"
       L"  --uninstall        force uninstall mode\n"
+      L"  --repair           repair an existing install (verify + restore files)\n"
       L"  --no-shell         skip shell integration during uninstall\n"
       L"  --screen <id>      start at a specific scene (preview)\n"
       L"  --snapshot <file>  render one offscreen frame to BMP, no window, then exit\n"
@@ -244,6 +246,8 @@ bool parse_args(const std::vector<std::wstring>& argv, Args& args, std::wstring&
       args.root = full_path(argv[++i]);
     } else if (same(a.c_str(), L"--uninstall")) {
       args.uninstall = true;
+    } else if (same(a.c_str(), L"--repair")) {
+      args.repair = true;
     } else if (same(a.c_str(), L"--no-shell")) {
       args.noShell = true;
     } else if (same(a.c_str(), L"--selftest")) {
@@ -587,6 +591,15 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
       return 0;
     }
 
+    if (args.silent && args.repair) {
+      // The uninstaller carries no payload archive, so it cannot restore
+      // files itself; point at the Setup program a human/IT run provides.
+      show_error(L"Repair needs the original Setup program (it carries the payload archive). "
+                 L"Run: <Setup>.exe --repair /S",
+                 true);
+      return 3;
+    }
+
     if (args.silent) {
       return uninstall_exit(data, options, data_path, install_dir, true, args.cancelAfterProgress);
     }
@@ -600,6 +613,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
 
     UiConfig config;
     config.uninstall = true;
+    config.maintenance = args.repair;
     config.plan = &plan;
     config.archive = nullptr;
     config.uninstall_options = options;
@@ -695,8 +709,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         if (++(*count) >= limit) TerminateProcess(GetCurrentProcess(), 1603);
       };
     }
-    const InstallResult result =
-        run_install(plan, dev_preview ? nullptr : &archive, options, progress);
+    const InstallResult result = args.repair
+        ? repair_install(plan, dev_preview ? nullptr : &archive, options, progress)
+        : run_install(plan, dev_preview ? nullptr : &archive, options, progress);
     if (!result.ok && !result.cancelled) {
       show_error(result.message.empty() ? L"Install failed" : result.message, true);
     }
@@ -704,6 +719,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
   }
 
   UiConfig config;
+  config.repair = args.repair;
   config.plan = &plan;
   config.archive = dev_preview ? nullptr : &archive;
   config.install = options;

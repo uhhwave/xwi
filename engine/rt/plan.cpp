@@ -108,8 +108,18 @@ bool Theme::apply_token(uint16_t tag, const uint8_t* p, size_t len) {
     case 16: return f32(display_scale);
     case 17: return f32(body_scale);
     case 18: return f32(caption_scale);
-    case 19: return u16(weight_display);
-    case 20: return u16(weight_body);
+    case 19: {
+      uint16_t v = 0;
+      if (!u16(v) || v < 100 || v > 999) return false;
+      weight_display = v;
+      return true;
+    }
+    case 20: {
+      uint16_t v = 0;
+      if (!u16(v) || v < 100 || v > 999) return false;
+      weight_body = v;
+      return true;
+    }
     case 21: return u16(enter_ms);
     case 22: return u16(exit_ms);
     case 23: return u16(curve);
@@ -140,18 +150,24 @@ bool Theme::apply_token(uint16_t tag, const uint8_t* p, size_t len) {
       type_logo = values[6];
       return true;
     }
-    case 34:
+    case 34: {
       if (len != 14) return false;
-      layout_density = static_cast<uint16_t>(p[0] | (p[1] << 8));
-      layout_progress = static_cast<uint16_t>(p[2] | (p[3] << 8));
+      // Mirror the writer's Theme::validate ranges so a corrupt plan cannot
+      // drive the layout code with out-of-enum or sub-minimum values.
+      auto at = [&](size_t i) { return static_cast<uint16_t>(p[i] | (p[i + 1] << 8)); };
+      if (at(0) > 2 || at(2) > 1 || at(8) > 1) return false;
+      if (at(10) < 640 || at(12) < 480) return false;
+      layout_density = at(0);
+      layout_progress = at(2);
       show_brand = p[4] != 0;
       show_medallion = p[5] != 0;
       show_scope = p[6] != 0;
       show_publisher = p[7] != 0;
-      button_align = static_cast<uint16_t>(p[8] | (p[9] << 8));
-      window_width = static_cast<uint16_t>(p[10] | (p[11] << 8));
-      window_height = static_cast<uint16_t>(p[12] | (p[13] << 8));
+      button_align = at(8);
+      window_width = at(10);
+      window_height = at(12);
       return true;
+    }
     case 35: {
       float values[5]{};
       if (!floats(values, 5)) return false;
@@ -169,6 +185,8 @@ bool Theme::apply_token(uint16_t tag, const uint8_t* p, size_t len) {
         values[i] = static_cast<uint16_t>(p[i * 2] | (p[i * 2 + 1] << 8));
       }
       if (values[4] > 4) return false;
+      if (values[0] > 10000 || values[1] > 10000 || values[2] > 10000 || values[3] > 10000)
+        return false;
       hover_ms = values[0];
       press_ms = values[1];
       stagger_ms = values[2];
@@ -189,6 +207,73 @@ bool Theme::apply_token(uint16_t tag, const uint8_t* p, size_t len) {
       if (!f32(value)) return false;
       if (value < 0.0f || value > 1.0f) return false;
       hero_opacity = value;
+      return true;
+    }
+    case 40: {
+      // Drag feel: u16 icon, 8xf32, u16 style, u8 title = 37 bytes. Mirror
+      // the writer ranges so corrupt values cannot unbound the spring.
+      if (len != 37) return false;
+      auto u16at = [&](size_t off) {
+        return static_cast<uint16_t>(p[off] | (p[off + 1] << 8));
+      };
+      auto f32at = [&](size_t off, float& v) {
+        uint32_t bits = static_cast<uint32_t>(p[off]) | (static_cast<uint32_t>(p[off + 1]) << 8) |
+                        (static_cast<uint32_t>(p[off + 2]) << 16) |
+                        (static_cast<uint32_t>(p[off + 3]) << 24);
+        float f = 0.0f;
+        std::memcpy(&f, &bits, sizeof(f));
+        if (!std::isfinite(f)) return false;
+        v = f;
+        return true;
+      };
+      const uint16_t icon_size = u16at(0);
+      if (!(icon_size == 0 || (icon_size >= 48 && icon_size <= 320))) return false;
+      float stiffness = 0.0f, damping = 0.0f, lift = 0.0f, tilt = 0.0f;
+      float radius = 0.0f, strength = 0.0f, pulse = 0.0f, motion = 0.0f;
+      if (!f32at(2, stiffness) || !f32at(6, damping) || !f32at(10, lift) ||
+          !f32at(14, tilt) || !f32at(18, radius) || !f32at(22, strength) ||
+          !f32at(26, pulse) || !f32at(30, motion))
+        return false;
+      auto in = [](float v, float lo, float hi) { return v >= lo && v <= hi; };
+      if (!in(stiffness, 1.0f, 4000.0f) || !in(damping, 0.0f, 400.0f) ||
+          !in(lift, 0.0f, 0.5f) || !in(tilt, 0.0f, 30.0f) ||
+          !in(radius, 0.0f, 2.0f) || !in(strength, 0.0f, 1.0f) ||
+          !in(pulse, 0.0f, 0.5f) || !in(motion, 0.0f, 3.0f))
+        return false;
+      const uint16_t style = u16at(34);
+      if (style > 3) return false;
+      drag_icon_size = icon_size;
+      drag_follow_stiffness = stiffness;
+      drag_follow_damping = damping;
+      drag_lift_scale = lift;
+      drag_tilt_degrees = tilt;
+      drag_magnet_radius = radius;
+      drag_magnet_strength = strength;
+      drag_pulse_amount = pulse;
+      drag_motion_amount = motion;
+      drag_arrow_style = style;
+      drag_show_title = p[36] != 0;
+      return true;
+    }
+    case 41: {
+      // Design axes and pacing: 5 x u16 = 10 bytes.
+      if (len != 10) return false;
+      auto u16at = [&](size_t off) {
+        return static_cast<uint16_t>(p[off] | (p[off + 1] << 8));
+      };
+      const uint16_t composition = u16at(0);
+      const uint16_t material = u16at(2);
+      const uint16_t type_voice = u16at(4);
+      const uint16_t install_ms = u16at(6);
+      const uint16_t stage_ms = u16at(8);
+      if (composition > 6 || material > 12 || type_voice > 4) return false;
+      auto valid_pacing = [](uint16_t v) { return v == 0xFFFF || v <= 10000; };
+      if (!valid_pacing(install_ms) || !valid_pacing(stage_ms)) return false;
+      design_composition = composition;
+      design_material = material;
+      design_type_voice = type_voice;
+      min_install_ms = install_ms;
+      min_stage_ms = stage_ms;
       return true;
     }
     default: return true;  // unknown token: skip
@@ -280,6 +365,26 @@ std::vector<uint8_t> Theme::token_value(uint16_t tag) const {
     case 39:
       put_f32(out, hero_opacity);
       break;
+    case 40:
+      put_le<uint16_t>(out, drag_icon_size);
+      put_f32(out, drag_follow_stiffness);
+      put_f32(out, drag_follow_damping);
+      put_f32(out, drag_lift_scale);
+      put_f32(out, drag_tilt_degrees);
+      put_f32(out, drag_magnet_radius);
+      put_f32(out, drag_magnet_strength);
+      put_f32(out, drag_pulse_amount);
+      put_f32(out, drag_motion_amount);
+      put_le<uint16_t>(out, drag_arrow_style);
+      out.push_back(drag_show_title ? 1 : 0);
+      break;
+    case 41:
+      put_le<uint16_t>(out, design_composition);
+      put_le<uint16_t>(out, design_material);
+      put_le<uint16_t>(out, design_type_voice);
+      put_le<uint16_t>(out, min_install_ms);
+      put_le<uint16_t>(out, min_stage_ms);
+      break;
     default: break;
   }
   return out;
@@ -293,7 +398,7 @@ Theme Theme::from_tokens(const std::vector<std::pair<uint16_t, std::vector<uint8
   t.has_light = false;
   t.has_dark = false;
   for (const auto& [tag, value] : tokens) {
-    if (tag >= 1 && tag <= 39) t.apply_token(tag, value.data(), value.size());
+    if (tag >= 1 && tag <= 41) t.apply_token(tag, value.data(), value.size());
   }
   return t;
 }
@@ -332,6 +437,12 @@ bool is_reserved_device(const std::string& segment) {
       base[3] >= '1' && base[3] <= '9') {
     return true;
   }
+  // Windows also reserves the superscript forms COM¹/COM²/COM³ (and LPT…),
+  // which are multi-byte in UTF-8; match the Rust writer's rule.
+  if ((base.compare(0, 3, "com") == 0 || base.compare(0, 3, "lpt") == 0)) {
+    const std::string rest = base.substr(3);
+    if (rest == "\xC2\xB9" || rest == "\xC2\xB2" || rest == "\xC2\xB3") return true;
+  }
   return false;
 }
 
@@ -339,8 +450,8 @@ bool valid_segment(const std::string& seg) {
   if (seg.empty() || seg == "." || seg == "..") return false;
   if (seg.back() == '.' || seg.back() == ' ') return false;
   for (unsigned char c : seg) {
-    if (c < 0x20 || c == ':' || c == '\\' || c == '/' || c == '<' || c == '>' || c == '"' || c == '|' ||
-        c == '?' || c == '*') {
+    if (c < 0x20 || c == 0x7F || c == ':' || c == '\\' || c == '/' || c == '<' || c == '>' ||
+        c == '"' || c == '|' || c == '?' || c == '*') {
       return false;
     }
   }
@@ -361,6 +472,7 @@ bool is_safe_relative_path(const std::string& path) {
     const size_t slash = path.find('/', start);
     const std::string seg = path.substr(start, slash == std::string::npos ? std::string::npos : slash - start);
     if (!valid_segment(seg)) return false;
+    if (utf8_to_wide(seg).size() > 255) return false;
     if (slash == std::string::npos) break;
     start = slash + 1;
     if (start == path.size()) return false;
@@ -376,7 +488,10 @@ bool is_safe_bare_name(const std::string& name) {
   if (name.find(':') != std::string::npos) return false;
   if (name.back() == '.' || name.back() == ' ') return false;
   for (unsigned char c : name) {
-    if (c < 0x20) return false;
+    if (c < 0x20 || c == 0x7F || c == '<' || c == '>' || c == '"' || c == '|' || c == '?' ||
+        c == '*') {
+      return false;
+    }
   }
   if (name[0] == ' ') return false;
   return !is_reserved_device(name);
@@ -585,6 +700,24 @@ bool parse_meta(const uint8_t* p, size_t n, Meta& meta, std::wstring& err) {
       return false;
     }
   }
+  {
+    const Tlv* f = nullptr;
+    int count = 0;
+    for (const Tlv& field : fields) {
+      if (field.tag == 16 && field.version == 1) {
+        f = &field;
+        ++count;
+      }
+    }
+    if (count > 1) {
+      err = L"meta: duplicate field 16";
+      return false;
+    }
+    if (count == 1 && (!value_u16(*f, meta.ui_style) || meta.ui_style > kUiStyleDrag)) {
+      err = L"meta: ui_style is not a valid u16";
+      return false;
+    }
+  }
   if (meta.app_id.empty()) {
     err = L"meta: app_id must not be empty";
     return false;
@@ -616,11 +749,30 @@ bool parse_op(const uint8_t* p, size_t n, uint16_t code, uint16_t flags, Op& op,
       if (!field_str(fields, 1, op.path, err, w, L"path")) return false;
       if (!field_u32(fields, 2, op.attrs, err, w, L"attrs")) return false;
       return check_path(op.path, L"path");
-    case kOpWriteFile:
+    case kOpWriteFile: {
       if (!field_u32(fields, 1, op.file_id, err, w, L"file_id")) return false;
       if (!field_str(fields, 2, op.path, err, w, L"path")) return false;
       if (!field_u32(fields, 3, op.attrs, err, w, L"attrs")) return false;
+      // Optional component toggle: tag 4 = option_id, tag 5 = label.
+      for (const Tlv& field : fields) {
+        if (field.tag == 4 && field.version == 1) {
+          if (op.option_id != 0 || !value_u32(field, op.option_id) || op.option_id == 0) {
+            err = what + L": option_id is not a valid u32";
+            return false;
+          }
+        } else if (field.tag == 5 && field.version == 1) {
+          if (!op.component_label.empty() || !value_str(field, op.component_label)) {
+            err = what + L": option_label is not a valid string";
+            return false;
+          }
+        }
+      }
+      if ((op.option_id == 0) != op.component_label.empty()) {
+        err = what + L": component option_id and label must appear together";
+        return false;
+      }
       return check_path(op.path, L"path");
+    }
     case kOpDeleteFile:
       if (!field_str(fields, 1, op.path, err, w, L"path")) return false;
       return check_path(op.path, L"path");
@@ -787,6 +939,11 @@ bool parse_scenes(const uint8_t* p, size_t n, std::vector<Scene>& scenes, std::w
         return false;
       }
     }
+    if (layout > kLayoutRail) {
+      err = format(L"scenes[%u]: layout %u is not a known layout", static_cast<unsigned>(id),
+                   static_cast<unsigned>(layout));
+      return false;
+    }
     Scene scene;
     scene.id = id;
     scene.layout = layout;
@@ -860,7 +1017,7 @@ bool parse_scenes(const uint8_t* p, size_t n, std::vector<Scene>& scenes, std::w
       }
       // Unknown bind/action values are treated as none (spec).
       if (element.bind > kBindLicense) element.bind = kBindNone;
-      if (element.action > kActionBrowse) element.action = kActionNone;
+      if (element.action > kActionGotoUninstall) element.action = kActionNone;
       scene.elements.push_back(element);
       ++element_index;
     }
@@ -882,7 +1039,7 @@ bool parse_theme(const uint8_t* p, size_t n, Theme& theme, std::wstring& err) {
   uint64_t seen = 0;
   for (const Tlv& f : fields) {
     if (f.version != 1) continue;
-    if (f.tag < 1 || f.tag > 39) continue;
+    if (f.tag < 1 || f.tag > 41) continue;
     const uint64_t bit = 1ULL << (f.tag - 1);
     if (seen & bit) {
       err = format(L"theme: duplicate token %u", static_cast<unsigned>(f.tag));

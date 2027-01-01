@@ -1,0 +1,57 @@
+[palette]
+paper = "#F2F0E9"
+surface = "#FFFFFF"
+raised = "#E6E2D7"
+ink = "#283027"
+muted = "#636C60"
+line = "#D2D0C4"
+brand = "#3D6B52"
+good = "#176B45"
+bad = "#B42318"
+on_brand = "#FFFFFF"
+
+[color]
+bg = "{palette.paper}"
+surface = "{palette.surface}"
+surface_alt = "{palette.raised}"
+text = "{palette.ink}"
+muted = "{palette.muted}"
+accent = "{palette.brand}"
+border = "{palette.line}"
+success = "{palette.good}"
+danger = "{palette.bad}"
+on_accent = "{palette.on_brand}"
+
+[type]
+display_scale = 1.0
+body_scale = 1.0
+caption_scale = 1.0
+weight_display = 600
+weight_body = 400
+
+[space]
+base = 10.0
+scale = 1.15
+
+[shape]
+control = 8
+card = 14
+
+[motion]
+enter_ms = 200
+exit_ms = 100
+curve = "ease-out"
+spring_stiffness = 160.0
+spring_damping = 26.0
+
+[chrome]
+backdrop = "solid"
+corner = "round"
+
+[layout]
+density = "relaxed"
+
+[design]
+composition = "floating-card"
+material = "soft-card"
+type_voice = "humanist"

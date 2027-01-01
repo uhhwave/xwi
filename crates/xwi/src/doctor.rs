@@ -285,6 +285,160 @@ fn check_signing() -> Check {
     }
 }
 
+/// Days since the Unix epoch for a civil date (Howard Hinnant's algorithm).
+fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = if m > 2 { m - 3 } else { m + 9 } as i64;
+    let doy = (153 * mp + 2) / 5 + d as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = (z - era * 146097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if month <= 2 { y + 1 } else { y }, month, day)
+}
+
+fn parse_yyyy_mm_dd(text: &str) -> Option<(i64, u32, u32)> {
+    let mut parts = text.trim().split('-');
+    let y: i64 = parts.next()?.parse().ok()?;
+    let m: u32 = parts.next()?.parse().ok()?;
+    let d: u32 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    Some((y, m, d))
+}
+
+/// Extract `/sha1 <40-hex>` thumbprints from a signtool command template.
+fn thumbprints_in_command(command: &str) -> Vec<String> {
+    let lower = command.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i + 5 <= bytes.len() {
+        if &lower[i..i + 5] == "/sha1" {
+            let rest = command[i + 5..].trim_start_matches([' ', '\t', '"']);
+            let token: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_hexdigit())
+                .collect();
+            if token.len() == 40 {
+                let upper = token.to_ascii_uppercase();
+                if !out.contains(&upper) {
+                    out.push(upper);
+                }
+            }
+            i += 5;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+fn cert_not_after(thumbprint: &str) -> Option<String> {
+    if cfg!(not(windows)) {
+        return None;
+    }
+    let script = format!(
+        "$c=@(Get-ChildItem \"Cert:\\CurrentUser\\My\\{thumbprint}\",\"Cert:\\LocalMachine\\My\\{thumbprint}\" -ErrorAction SilentlyContinue); if($c.Count -gt 0){{$c[0].NotAfter.ToString('yyyy-MM-dd')}}"
+    );
+    let output = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    text.lines().next().map(str::trim).map(str::to_string)
+}
+
+fn check_signing_cert() -> Check {
+    let path = xwi_sign::config_path();
+    let cfg = xwi_sign::SignConfig::load_or_empty(&path)
+        .unwrap_or(xwi_sign::SignConfig { profiles: Default::default() });
+    let mut thumbs: Vec<String> = Vec::new();
+    for profile in cfg.profiles.values() {
+        if let xwi_sign::Profile::Command { command } = profile {
+            for t in thumbprints_in_command(command) {
+                if !thumbs.contains(&t) {
+                    thumbs.push(t);
+                }
+            }
+        }
+    }
+    if let Ok(env_cert) = std::env::var("XWI_SIGN_CERT") {
+        let t = env_cert.trim();
+        if t.len() == 40 && t.chars().all(|c| c.is_ascii_hexdigit()) {
+            let upper = t.to_ascii_uppercase();
+            if !thumbs.contains(&upper) {
+                thumbs.push(upper);
+            }
+        }
+    }
+    if thumbs.is_empty() {
+        return Check::ok(
+            "signing cert",
+            "no thumbprint-based profiles (certificate expiry not checked)",
+        );
+    }
+    // Days since the Unix epoch is exactly the days_from_civil scale.
+    let today = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| (d.as_secs() / 86400) as i64)
+        .unwrap_or(0);
+    let mut level = Level::Ok;
+    let mut details: Vec<String> = Vec::new();
+    let mut fixes: Vec<String> = Vec::new();
+    for thumb in &thumbs {
+        let short: String = thumb.chars().take(8).collect();
+        match cert_not_after(thumb).and_then(|s| parse_yyyy_mm_dd(&s).map(|d| (s, d))) {
+            None => {
+                if level == Level::Ok {
+                    level = Level::Warn;
+                }
+                details.push(format!("certificate {short}… not found in the My store"));
+                fixes.push("install the code-signing certificate or fix the profile thumbprint".into());
+            }
+            Some((date, (y, m, d))) => {
+                let days = days_from_civil(y, m, d) - today;
+                if days < 0 {
+                    level = Level::Fail;
+                    details.push(format!("certificate {short}… expired on {date}"));
+                    fixes.push("renew the signing certificate before building signed installers".into());
+                } else if days < 45 {
+                    if level == Level::Ok {
+                        level = Level::Warn;
+                    }
+                    details.push(format!("certificate {short}… expires in {days} day(s) on {date}"));
+                    fixes.push("renew the signing certificate soon (signatures made after expiry fail verification)".into());
+                } else {
+                    details.push(format!("certificate {short}… expires {date} ({days} days)"));
+                }
+            }
+        }
+    }
+    let detail = details.join("; ");
+    let fix = fixes.join("; ");
+    match level {
+        Level::Ok => Check::ok("signing cert", detail),
+        Level::Warn => Check::warn("signing cert", detail, fix),
+        Level::Fail => Check::fail("signing cert", detail, fix),
+    }
+}
+
 fn check_output_dir() -> Check {
     let dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let probe = dir.join(format!(".xwi-doctor-{}.tmp", std::process::id()));
@@ -366,6 +520,7 @@ pub fn run() -> i32 {
     checks.push(check_sdk());
     checks.push(check_signtool().0);
     checks.push(check_signing());
+    checks.push(check_signing_cert());
     checks.push(check_output_dir());
     checks.push(check_long_paths());
     checks.push(check_elevated());
@@ -445,6 +600,31 @@ mod tests {
 
         let found = discover_stubs_dir(&[&exe_dir, &project]);
         assert_eq!(found, project.join("stubs"));
+    }
+
+    #[test]
+    fn thumbprints_are_extracted_from_signtool_commands() {
+        let thumb = "AB12".repeat(10);
+        let cmd = format!("signtool sign /fd sha256 /sha1 {thumb} \"%FILE%\"");
+        assert_eq!(thumbprints_in_command(&cmd), vec![thumb.clone()]);
+        let quoted = format!("/SHA1 \"{}\"", thumb.to_lowercase());
+        assert_eq!(thumbprints_in_command(&quoted), vec![thumb.clone()]);
+        assert!(thumbprints_in_command("/sha1 xyz").is_empty());
+        assert!(thumbprints_in_command("signtool sign /fd sha256").is_empty());
+        let dup = format!("{cmd} /sha1 {thumb}");
+        assert_eq!(thumbprints_in_command(&dup), vec![thumb]);
+    }
+
+    #[test]
+    fn civil_date_math_round_trips() {
+        assert_eq!(days_from_civil(1970, 1, 1), 0);
+        assert_eq!(days_from_civil(2000, 1, 1), 10957);
+        for (y, m, d) in [(2026, 12, 24), (2024, 2, 29), (1999, 12, 31), (2100, 3, 1)] {
+            assert_eq!(civil_from_days(days_from_civil(y, m, d)), (y, m, d));
+        }
+        assert_eq!(parse_yyyy_mm_dd("2027-01-31"), Some((2027, 1, 31)));
+        assert_eq!(parse_yyyy_mm_dd("garbage"), None);
+        assert_eq!(parse_yyyy_mm_dd("2027-13-01"), None);
     }
 
     #[test]

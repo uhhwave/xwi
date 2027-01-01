@@ -10,7 +10,7 @@
 //!   tag 1 journal, 2 arp, 3 overrides, 4 options (each version 1)
 //! ```
 //!
-//! Version 2 widens override theme tokens from tags 1..=30 to 1..=39 so the
+//! Version 2 widens override theme tokens from tags 1..=30 to 1..=40 so the
 //! uninstaller receives the v2/v2.1 theme (light/dark variants, type sizes,
 //! layout flags, component geometry, motion extras and branding). Tag numbers
 //! above a reader's known range are skipped, so newer writers stay readable
@@ -90,7 +90,7 @@ pub struct Overrides {
     /// `(string_id, text)`; lookup uses the same derived IDs as the plan.
     pub strings: Vec<(u32, String)>,
     /// `(theme token tag, value bytes)` using the plan theme tag numbers
-    /// (1..=39). Unknown tags are skipped by readers.
+    /// (1..=40). Unknown tags are skipped by readers.
     pub theme_tokens: Vec<(u16, Vec<u8>)>,
 }
 
@@ -152,7 +152,7 @@ impl UninstallData {
             });
         }
         for (tag, _) in &self.overrides.theme_tokens {
-            if !(1..=39).contains(tag) {
+            if !(1..=40).contains(tag) {
                 return Err(FormatError::InvalidValue {
                     field: "overrides.theme_token",
                     value: tag.to_string(),
@@ -391,7 +391,7 @@ fn decode_overrides(payload: &[u8]) -> Result<Overrides> {
                 if !r.is_empty() {
                     return Err(FormatError::TrailingBytes("overrides.theme_token"));
                 }
-                if (1..=39).contains(&tag) {
+                if (1..=40).contains(&tag) {
                     theme_tokens.push((tag, value));
                 }
             }
@@ -705,7 +705,7 @@ mod tests {
             Err(FormatError::MissingField("dat.arp"))
         );
 
-        // Theme tags 31..=39 travel in v2; tag 40 is rejected by the writer.
+        // Theme tags 31..=40 travel in v2 (drag feel is tag 40).
         let mut ov = data.overrides.clone();
         ov.theme_tokens.push((31, vec![1, 2]));
         ov.theme_tokens.push((35, vec![3, 4]));
@@ -717,7 +717,7 @@ mod tests {
         let round = UninstallData::decode(&d.encode()).unwrap();
         assert!(round.overrides.theme_tokens.iter().any(|(t, _)| *t == 35));
         assert!(round.overrides.theme_tokens.iter().any(|(t, _)| *t == 39));
-        ov.theme_tokens.push((40, vec![5]));
+        ov.theme_tokens.push((41, vec![5]));
         d.overrides = ov;
         assert!(matches!(
             d.validate(),

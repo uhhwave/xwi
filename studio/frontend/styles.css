@@ -1130,3 +1130,10 @@ body.friendly .nav-item kbd { display: none; }
   .wizard-lead { margin-bottom: 12px; }
   .wizard-fields { gap: 10px; }
 }
+
+/* Wizard drag-feel controls (shown only for the drag presentation). */
+.wiz-drag-controls { margin-top: 10px; }
+.wiz-drag-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; align-items: end; }
+.wiz-drag-grid .wf span { display: block; margin-bottom: 4px; }
+.wiz-drag-grid .toggle { align-self: center; }
+@media (max-width: 640px) { .wiz-drag-grid { grid-template-columns: 1fr; } }

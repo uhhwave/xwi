@@ -83,6 +83,15 @@ std::wstring exe_path();
 InstallResult run_install(const Plan& plan, const Archive* archive, const InstallOptions& options,
                           const Progress& progress);
 
+// Repair an existing installation of this app: verify every journaled file
+// against the archive (existence + BLAKE3) and re-extract the missing or
+// corrupt ones, recreate missing shortcuts, and refresh the uninstall
+// journal. Registry/association/environment drift is intentionally not
+// repaired (see specs/plan-format.md). Requires a committed unins000.dat at
+// the resolved install directory whose display name matches this plan.
+InstallResult repair_install(const Plan& plan, const Archive* archive, const InstallOptions& options,
+                             const Progress& progress);
+
 // Validates the target directory and free space before any write. Returns an
 // empty string when the install can proceed. Used by both the UI (inline
 // Options feedback) and `run_install` (silent/defensive check).

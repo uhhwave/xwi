@@ -1,7 +1,7 @@
 // Project tab: app identity, install layout, UI files, shortcuts, packaging.
 import {
   state, $, $$, esc, invoke, toast, markEdited, requestRerender, runValidation,
-  isFriendly, LOCATIONS,
+  isFriendly, LOCATIONS, activeSceneIds,
 } from './lib.js';
 
 const LOCATION_LABELS = {
@@ -80,6 +80,77 @@ function verbsText(v) {
   return v && typeof v === 'object'
     ? Object.entries(v).map(([verb, command]) => `${verb} = ${command}`).join('\n')
     : '';
+}
+
+const STYLE_OPTIONS = [
+  { id: 'windows', friendly: 'Classic wizard', label: 'windows (classic wizard)', hint: 'Welcome and Options pages, classic Windows setup feel.' },
+  { id: 'pkg', friendly: 'Step-by-step (macOS Installer)', label: 'pkg (step rail + Customize)', hint: 'Left step rail, Destination page and a Customize page for optional parts.' },
+  { id: 'drag', friendly: 'Drag to install (macOS disk image)', label: 'drag (DMG-style poster)', hint: 'One poster window: drag the app icon onto the folder to install.' },
+];
+
+function presentationCard(friendly, ui) {
+  const style = ui.style || 'windows';
+  const dw = Array.isArray(ui.drag_window) ? ui.drag_window : [];
+  return `<div class="card">
+    <div class="card-head">
+      <div>
+        <h2>${friendly ? 'How setup looks' : 'Presentation style'}</h2>
+        <div class="hint">${friendly ? 'Pick the whole feel of your installer in one click - classic wizard, step-by-step, or drag-to-install.' : '[ui] style in xwi.toml (meta tag 16). Switches the scene flow.'}</div>
+      </div>
+    </div>
+    <div class="field">
+      <label for="mp-ui-style">${friendly ? 'Installer style' : 'Style'}</label>
+      <div class="control-col">
+        <div class="row">
+          <select id="mp-ui-style" data-mpath="ui.style" data-mkind="omit-empty">
+            ${STYLE_OPTIONS.map((s) => `<option value="${s.id}" ${style === s.id ? 'selected' : ''}>${esc(friendly ? s.friendly : s.label)}</option>`).join('')}
+          </select>
+        </div>
+        <div class="hint-line">${esc((STYLE_OPTIONS.find((s) => s.id === style) || STYLE_OPTIONS[0]).hint)}</div>
+      </div>
+    </div>
+    ${style === 'drag' ? `<div class="field">
+      <span class="label" id="dw-label">${friendly ? 'Drag window size (DIP)' : '[ui] drag_window'}</span>
+      <div class="control window-row" role="group" aria-labelledby="dw-label">
+        <input type="text" inputmode="numeric" class="mono" data-mpath="ui.drag_window.0" data-mkind="int" value="${esc(dw[0] ?? '')}" placeholder="640" aria-label="Drag window width" spellcheck="false" autocomplete="off">
+        <span class="faint">×</span>
+        <input type="text" inputmode="numeric" class="mono" data-mpath="ui.drag_window.1" data-mkind="int" value="${esc(dw[1] ?? '')}" placeholder="480" aria-label="Drag window height" spellcheck="false" autocomplete="off">
+        <span class="faint">640..4096 × 480..4096 · blank = 640 × 480</span>
+      </div>
+    </div>` : ''}
+    <div class="hint-line">Fine-tune colors, logo, title and drag feel on the <strong>Look &amp; feel</strong> tab.</div>
+  </div>`;
+}
+
+function componentsCard(friendly, components) {
+  const isPkg = (state.data?.manifest?.ui?.style || 'windows') === 'pkg';
+  return `<div class="card">
+    <div class="card-head">
+      <div>
+        <h2>${friendly ? 'Optional parts' : 'Components'}</h2>
+        <div class="hint">${friendly ? 'Let people choose which bundled files to install on the Customize page.' : '[[components]]: file groups behind Customize toggles (pkg style only).'}</div>
+      </div>
+      <button type="button" class="btn tiny" data-component-add ${components.length >= 16 ? 'disabled' : ''}>${friendly ? 'Add optional part' : 'Add component'}</button>
+    </div>
+    ${!isPkg ? `<div class="hint-line">Switch to <strong>Step-by-step (macOS Installer)</strong> to show the Customize page. In other styles every component installs unconditionally.</div>` : ''}
+    ${components.length === 0 ? `<div class="empty-state">
+      ${friendly ? '<strong>No optional parts yet</strong>Add one to put a checkbox page in your installer.' : 'No components. Customize shows no toggles.'}
+    </div>` : components.map((c, i) => `
+      <div class="shortcut-card" data-component-index="${i}">
+        <div class="shortcut-head">
+          <strong>${friendly ? 'Optional part' : 'Component'} ${i + 1}</strong>
+          <span class="tag">${esc(c.name || c.id || 'unnamed')}</span>
+          <span class="spacer"></span>
+          <button type="button" class="btn tiny ghost danger" data-component-remove="${i}" aria-label="Remove component ${i + 1}">Remove</button>
+        </div>
+        <div class="grid two">
+          <div class="field"><label>Id</label><div class="control"><input type="text" class="mono" data-cpath="${i}.id" value="${esc(c.id || '')}" placeholder="extras" spellcheck="false" autocomplete="off"></div></div>
+          <div class="field"><label>Name</label><div class="control"><input type="text" data-cpath="${i}.name" value="${esc(c.name || '')}" placeholder="Extras &amp; docs" spellcheck="false" autocomplete="off"></div></div>
+        </div>
+        <div class="field"><label>${friendly ? 'Files from payload (comma separated)' : 'Payload files'}</label><div class="control"><input type="text" class="mono" data-cpath="${i}.files" value="${esc(Array.isArray(c.files) ? c.files.join(', ') : '')}" placeholder="docs/readme.txt, docs/deep/notes.txt" spellcheck="false" autocomplete="off"></div></div>
+        <label class="toggle"><input type="checkbox" data-cpath="${i}.default_on" ${c.default_on !== false ? 'checked' : ''}> <span>${friendly ? 'Included by default' : 'default_on (flag bit 2)'}</span></label>
+      </div>`).join('')}
+  </div>`;
 }
 
 function parityCards(friendly, m) {
@@ -348,6 +419,8 @@ export function renderProject() {
           </div>
         </div>
 
+        ${presentationCard(friendly, m.ui || {})}
+
         <div class="card">
           <div class="card-head">
             <div>
@@ -411,6 +484,7 @@ export function renderProject() {
             </div>
           `).join('')}
         </div>
+        ${componentsCard(friendly, Array.isArray(m.components) ? m.components : [])}
         ${parityCards(friendly, m)}
       </div>
 
@@ -422,7 +496,7 @@ export function renderProject() {
             <div class="row"><span class="faint" style="min-width:88px">Main language</span><span class="mono">${esc(defaultLocale || 'not set')}</span></div>
             <div class="row"><span class="faint" style="min-width:88px">Languages</span><span>${localeIds.length} ${localeIds.length === 1 ? 'language' : 'languages'}</span></div>
             <div class="row"><span class="faint" style="min-width:88px">Shortcuts</span><span>${shortcuts.length} ${shortcuts.length === 1 ? 'shortcut' : 'shortcuts'}</span></div>
-            <div class="row"><span class="faint" style="min-width:88px">Custom screens</span><span>${customScenes} of 5</span></div>
+            <div class="row"><span class="faint" style="min-width:88px">Custom screens</span><span>${customScenes} of ${activeSceneIds().length}</span></div>
             <div class="divider"></div>
             <div class="hint-line">Edits stay in memory until you press <kbd>Ctrl+S</kbd> (Save). Saving checks everything with the same rules the builder uses and will not write a broken project.</div>
           </div>
@@ -488,7 +562,40 @@ function deriveAppId(name) {
 function applyManifestInput(el) {
   if (!state.data || !el.dataset.mpath) return;
   const { value, remove } = coerce(el);
-  manifestSet(el.dataset.mpath, value, remove);
+  const path = el.dataset.mpath;
+  manifestSet(path, value, remove);
+  // Presentation style switches the scene flow: drop overrides that are not
+  // valid in the new style, and make off-by-default components unconditional
+  // (only pkg style has a toggle UI).
+  if (path === 'ui.style') {
+    const scenes = state.data.manifest.scenes;
+    if (value === 'drag' && scenes) {
+      delete scenes['1'];
+      delete scenes['3'];
+      delete scenes['10'];
+      if (!Object.keys(scenes).length) delete state.data.manifest.scenes;
+    } else if (value === 'windows' && scenes) {
+      delete scenes['10'];
+      delete scenes['11'];
+      if (!Object.keys(scenes).length) delete state.data.manifest.scenes;
+    } else if (value === 'pkg' && scenes) {
+      delete scenes['11'];
+      if (!Object.keys(scenes).length) delete state.data.manifest.scenes;
+    }
+    if (value !== 'drag') manifestSet('ui.drag_window', '', true);
+    if (value !== 'pkg' && Array.isArray(state.data.manifest.components)) {
+      const off = state.data.manifest.components.filter((c) => c.default_on === false).length;
+      if (off) {
+        for (const c of state.data.manifest.components) c.default_on = true;
+        toast('Optional parts now install by default', `${off} component${off === 1 ? '' : 's'} had default_on = false, which needs the pkg Customize page.`, 'info');
+      }
+    }
+    requestRerender();
+  }
+  if (path === 'ui.drag_window.0' || path === 'ui.drag_window.1') {
+    const dw = state.data.manifest.ui?.drag_window;
+    if (!Array.isArray(dw) || dw.every((v) => v === 0)) manifestSet('ui.drag_window', '', true);
+  }
   // License file and inline text are mutually exclusive.
   if (!remove && el.dataset.mpath === 'license.file' && value) {
     manifestSet('license.text', '', true);
@@ -518,10 +625,31 @@ function applyShortcutInput(el) {
   markEdited();
 }
 
+function applyComponentInput(el) {
+  if (!state.data) return;
+  const [idx, key] = el.dataset.cpath.split('.');
+  const list = state.data.manifest.components;
+  if (!Array.isArray(list) || !list[Number(idx)]) return;
+  const value = el.type === 'checkbox' ? el.checked : el.value;
+  if (key === 'files') {
+    const files = String(value).split(',').map((s) => s.trim()).filter(Boolean);
+    if (files.length) list[Number(idx)].files = files;
+    else delete list[Number(idx)].files;
+  } else if (key === 'default_on') {
+    list[Number(idx)].default_on = el.checked;
+  } else if (String(value).trim() === '') {
+    delete list[Number(idx)][key];
+  } else {
+    list[Number(idx)][key] = value.trim();
+  }
+  markEdited();
+}
+
 document.addEventListener('input', (e) => {
   const el = e.target;
   if (el.dataset && el.dataset.mpath && el.type !== 'checkbox' && !el.tagName.startsWith('SELECT')) applyManifestInput(el);
   if (el.dataset && el.dataset.spath && el.tagName === 'INPUT') applyShortcutInput(el);
+  if (el.dataset && el.dataset.cpath && el.tagName === 'INPUT') applyComponentInput(el);
 });
 
 document.addEventListener('change', (e) => {
@@ -530,6 +658,7 @@ document.addEventListener('change', (e) => {
   if (el.dataset && el.dataset.spath && (el.type === 'checkbox' || el.tagName === 'SELECT')) {
     applyShortcutInput(el);
   }
+  if (el.dataset && el.dataset.cpath && el.type === 'checkbox') applyComponentInput(el);
 });
 
 document.addEventListener('click', async (e) => {
@@ -543,6 +672,28 @@ document.addEventListener('click', async (e) => {
       else toast('Project is valid', 'Manifest, theme and locales passed xwi-format validation.', 'ok');
     } else {
       toast(isFriendly() ? 'Some things need attention' : 'Validation failed', state.validation.lines.join('\n'), 'error');
+    }
+    return;
+  }
+
+  if (btn.dataset.componentAdd) {
+    const list = Array.isArray(state.data.manifest.components) ? state.data.manifest.components : [];
+    if (list.length >= 16) return;
+    state.data.manifest.components = list;
+    let n = list.length + 1;
+    while (list.some((c) => c.id === `part${n}`)) n++;
+    list.push({ id: `part${n}`, name: `Optional part ${n}`, files: [], default_on: true });
+    markEdited();
+    requestRerender();
+    return;
+  }
+  if (btn.dataset.componentRemove !== undefined) {
+    const list = state.data.manifest.components;
+    if (Array.isArray(list)) {
+      list.splice(Number(btn.dataset.componentRemove), 1);
+      if (!list.length) delete state.data.manifest.components;
+      markEdited();
+      requestRerender();
     }
     return;
   }

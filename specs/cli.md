@@ -112,6 +112,9 @@ fresh sandbox roots under the same temp workspace:
   before creating the install dir, a prerequisite with an unexpected exit code
   fails before any install dir is created, and a file association is registered
   in the sandbox registry during install and fully removed on uninstall.
+- runs a macOS-feel (`mac-modes`) check: `pkg` component gating (silent honors
+  `default_on = false`) plus scene 10 accessibility probes, and `drag` silent
+  install/uninstall plus scene 11 folder target probes.
 
 ### `xwi sign <file> [--profile <name>]`
 
@@ -157,13 +160,21 @@ in-memory project, stages the payload, launches the real stub with
 `--snapshot <file.bmp>` (renders one frame of the selected scene offscreen,
 creates no window) and decodes the BMP in Rust, cropping the 34-DIP self-drawn
 caption and encoding a PNG - no helper script, PowerShell or window capture.
-The preview card selects the scene (1, 3, 4, 5, 8, plus 2 when `[license]` is
-set) and DPI (96/120/144/192), renders errors inline with a retry button, and
-**QA sheet** composes those scenes at the current DPI into one PNG contact sheet that can
-be saved. Files changed outside Studio are detected on save: the backend
+The preview card selects the scenes of the project's presentation style
+(windows 1/3/4/5/8, pkg 1/3/10/4/5/8, drag 11/4/5/8, plus 2 when `[license]`
+is set) and DPI (96/120/144/192), renders errors inline with a retry button,
+and **QA sheet** composes that exact plan scene order at the current DPI into
+one PNG contact sheet that can be saved. Basics has a presentation-style
+switcher (`[ui] style`), `[ui] drag_window` for drag, and `[[components]]`
+editing for pkg. Files changed outside Studio are detected on save: the backend
 returns a conflict and the frontend offers Overwrite files or Reload from disk
-(clearing the in-memory `disk_hash` forces an overwrite). Backend commands:
-`preview(data, screen, dpi?)`, `contact_sheet(data, dpi?)`,
+(clearing the in-memory `disk_hash` forces an overwrite).
+The Appearance tab has a **Design your look** card for mixing composition,
+material, type voice and readable install pacing, a collection/brightness
+filtered gallery of all 37 directions, a taste-constrained randomizer, and
+**Save as my preset** (`custom_presets`, `save_custom_preset`,
+`delete_custom_preset` in `%APPDATA%\xwi\presets\`). Backend commands:
+`preview(data, screen, dpi?)`, `preview_wizard(request)`, `contact_sheet(data, dpi?)`,
 `save_contact_sheet(data, dpi?)`, `project_hash(path)`, `create_project(request)`
 (scaffolds a new, validated project for the welcome screen's four-step setup
 wizard: `xwi.toml`, theme, starter `en-US` locale, CI workflow, `payload/`
@@ -259,6 +270,7 @@ The produced installer accepts:
 | `/NOLAUNCH` | do not launch the app or `[run_after]` command after install |
 | `--plan <path> --root <dir>` | dev/preview mode (internal) |
 | `--uninstall` | run uninstall mode (internal) |
+| `--repair` | repair an existing install: verify journaled files against the archive and restore missing/corrupt ones (setup only; see plan-format.md) |
 | `--screen <id>` | start at a specific scene id (preview, internal) |
 | `--no-shell` | skip shortcut/Start menu/ARP shell integration (internal) |
 | `--snapshot <file>` | render one steady frame of the selected scene offscreen to a 24-bpp BMP, no window created, then exit (preview, internal); default is 96 DPI at the theme's window size |
@@ -357,9 +369,15 @@ required, 1602 user cancel, 1603 fatal error.
   via `ShellExecuteW`; launch/Open-folder failures report in a transient
   status line and keep the Finish window open instead of closing.
 - **ARP metadata:** besides DisplayName/Version/Publisher/InstallLocation/
-  Uninstall strings/DisplayIcon/NoModify/NoRepair, the runtime writes
+  Uninstall strings/DisplayIcon and `ModifyPath` (`"unins000.exe" --repair`,
+  opening the maintenance scene), the runtime writes
   `EstimatedSize` (payload KB), `InstallDate` (local `YYYYMMDD`), and
   `URLInfoAbout` / `HelpLink` when `[app] url` / `help_url` are non-empty.
+- **Repair:** `setup.exe --repair` shows the maintenance scene (Repair /
+  Uninstall / Close); Repair (or silent `--repair /S`, exit 0/1602/1603)
+  restores missing or corrupt journaled files from the archive and recreates
+  missing shortcuts. The uninstaller's maintenance scene delegates Repair to
+  a Setup executable found next to the install.
 - **Uninstaller:** the installed `unins000.exe` carries the same theme and
   motion tokens plus rewritten uninstall copy, supports Cancel during removal
   with a disabled-cancelling state, still self-deletes after completion, and

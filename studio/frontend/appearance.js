@@ -1,15 +1,32 @@
 // Appearance tab: full theme surface (presets, colors, variants, typography,
 // spacing, shape, motion, chrome, layout, components, palette) + live runtime preview.
 import {
-  state, esc, fmtNum, asHexForPicker, HEX_COLOR, COLOR_KEYS, PALETTE_KEY, SCENE_IDS, SCENE_NAMES,
+  state, esc, fmtNum, asHexForPicker, HEX_COLOR, COLOR_KEYS, PALETTE_KEY, SCENE_NAMES,
+  activeSceneName, ensureActiveScene,
   markEdited, runPreview, requestRerender, runValidation, toast, openModal, closeModal, updatePreviewDom, invoke,
   isFriendly, presetList, presetMeta, presetStyleVars, presetThumbHtml,
+  DESIGN_COMPOSITIONS, DESIGN_MATERIALS, DESIGN_TYPE_VOICES, DESIGN_COLLECTIONS,
 } from './lib.js';
 const NAMES = { ...SCENE_NAMES, 2: 'License' };
-const previewIds = () => (state.data?.manifest?.license ? ['1', '2', ...SCENE_IDS.slice(1)] : SCENE_IDS);
+const previewIds = () => ensureActiveScene();
 
 export const PREVIEW_DPIS = [96, 120, 144, 192];
 export const MOTION_CURVES = ['ease-out', 'spring', 'ease-in', 'ease-in-out', 'linear'];
+export const DRAG_ARROW_STYLES = ['flow', 'curved', 'straight', 'none'];
+
+// The [drag] theme section: every drag-install feel token, with friendly
+// labels. icon_size 0 follows type.logo. Ranges are enforced by the writer.
+export const DRAG_FIELDS = [
+  ['icon_size', 'Icon size (DIP, 0 = follow logo size)', 'Drag icon edge length. 0 follows the Logo size in Typography.'],
+  ['follow_stiffness', 'Follow stiffness', 'How tightly the held icon tracks the pointer. Higher = more attached.'],
+  ['follow_damping', 'Follow damping', 'Settling. Around 38 is smooth; lower overshoots, higher feels heavy.'],
+  ['lift_scale', 'Lift scale (0–0.5)', 'How much bigger the icon gets while held.'],
+  ['tilt_degrees', 'Tilt (degrees, 0–30)', 'Lean from sideways movement while dragging.'],
+  ['magnet_radius', 'Magnet radius (× folder width)', 'How close before the icon is pulled toward the folder. 0 disables.'],
+  ['magnet_strength', 'Magnet strength (0–1)', 'Pull toward the folder centre at closest approach.'],
+  ['pulse_amount', 'Folder pulse (0–0.5)', 'Breathing scale of the folder while the icon nears it.'],
+  ['motion_amount', 'Motion amount (0–3)', 'Master idle-motion multiplier. 0 = perfectly calm poster.'],
+];
 
 const COLOR_LABELS = {
   bg: 'Background', surface: 'Surface', surface_alt: 'Surface alt', text: 'Text', muted: 'Muted text',
@@ -224,7 +241,7 @@ function windowRow() {
       <input type="text" inputmode="numeric" class="mono ${raw !== undefined ? 'is-overridden' : ''}" data-window="w" value="${esc(w ?? '')}" aria-label="Window width" spellcheck="false" autocomplete="off">
       <span class="faint">×</span>
       <input type="text" inputmode="numeric" class="mono ${raw !== undefined ? 'is-overridden' : ''}" data-window="h" value="${esc(h ?? '')}" aria-label="Window height" spellcheck="false" autocomplete="off">
-      <span class="faint">minimum 640 × 480</span>
+      <span class="faint">minimum 640 × 480${state.data?.manifest?.ui?.style === 'drag' ? ' · drag style uses [ui] drag_window or 640 × 480 by default' : ''}</span>
       ${resetBtn('layout', 'window', raw !== undefined)}
     </div>
   </div>`;
@@ -360,6 +377,30 @@ function extractLogoAccent(src) {
   });
 }
 
+function dragBox() {
+  const style = state.data?.manifest?.ui?.style || 'windows';
+  const isDrag = style === 'drag';
+  const friendly = isFriendly();
+  if (!isDrag) {
+    return `<div class="card">
+      <div class="card-head"><div><h2>Drag feel</h2><div class="hint">These settings shape the drag-to-install screen.</div></div></div>
+      <div class="hint-line">This installer uses the <strong>${esc(style)}</strong> presentation. Switch to <strong>Drag to install</strong> in the Basics style picker to tune the drag feel here. You can also edit the <span class="mono">[drag]</span> theme section directly — every value below is still saved and validated.</div>
+      ${DRAG_FIELDS.map(([key, label]) => numField('drag', key, friendly ? label.split(' (')[0] : label)).join('')}
+      ${selectField('drag', 'arrow_style', 'Arrow style', DRAG_ARROW_STYLES)}
+      ${toggleField('drag', 'show_title', 'Show the big poster title')}
+    </div>`;
+  }
+  return `<div class="card">
+    <div class="card-head"><div><h2>${friendly ? 'Drag feel' : 'Drag install feel'}</h2><div class="hint">${friendly
+      ? 'How the drag-to-install screen moves. Everything here is optional — clear a field to fall back to the built-in feel.'
+      : 'Drag scene feel tokens ([drag] in theme.toml). Icon size 0 follows type.logo; arrow flow dashes animate toward the folder.'}</div></div></div>
+    ${DRAG_FIELDS.map(([key, label]) => numField('drag', key, label)).join('')}
+    ${selectField('drag', 'arrow_style', 'Arrow style', DRAG_ARROW_STYLES)}
+    ${toggleField('drag', 'show_title', 'Show the big poster title')}
+    <div class="hint-line">The held icon follows your pointer 1:1 at runtime; the preview shows the resting poster. These tokens shape tilt, lift, magnetism and idle motion. Reduced motion in Windows snaps the icon home and stops the pulse.</div>
+  </div>`;
+}
+
 function brandingBox() {
   const friendly = isFriendly();
   const vals = state.summary?.values || {};
@@ -471,6 +512,72 @@ function initBrandingDrop() {
 }
 initBrandingDrop();
 
+// Curated compatibility matrix: which material + type voices belong together.
+// "Surprise me" only chooses combinations validated by this matrix.
+const TASTE_MATRIX = {
+  editorial: { materials: ['paper', 'ink', 'soft-card'], voices: ['editorial-serif', 'humanist'] },
+  'floating-card': { materials: ['soft-card', 'mica', 'frosted', 'paper'], voices: ['humanist', 'editorial-serif'] },
+  band: { materials: ['frosted', 'paper', 'flat', 'chrome'], voices: ['condensed', 'humanist'] },
+  'luna-rail': { materials: ['luna', 'flat'], voices: ['humanist', 'system-ui'] },
+  'aqua-sheet': { materials: ['aqua', 'flat'], voices: ['humanist', 'system-ui'] },
+  'candy-shell': { materials: ['candy', 'soft-card'], voices: ['humanist', 'condensed'] },
+  auto: { materials: ['mica', 'flat', 'ink', 'cyber'], voices: ['system-ui', 'mono', 'condensed'] },
+};
+// Y2K gel materials only pair with the rounded floating-card / luna-rail
+// compositions; keep "Surprise me" inside the taste-constrained matrix.
+const Y2K_GEL_MATERIALS = ['aqua', 'candy', 'sticker'];
+function tasteFor(preset) {
+  const base = TASTE_MATRIX[preset.composition] || TASTE_MATRIX.auto;
+  if (preset.collection !== 'Y2K') return base;
+  const materials = preset.composition === 'floating-card'
+    ? [...base.materials, ...Y2K_GEL_MATERIALS] : base.materials;
+  return { materials, voices: [...base.voices, 'condensed', 'humanist'] };
+}
+
+function designSelect(key, label, options) {
+  const raw = rawVal('design', key);
+  const eff = effVal('design', key) || options[0];
+  return `<div class="field">
+    <label for="ds-${key}">${esc(label)}</label>
+    <div class="control">
+      <select id="ds-${key}" data-ds="${esc(key)}" class="${raw !== undefined ? 'is-overridden' : ''}">
+        ${options.map((o) => `<option value="${esc(o)}" ${eff === o ? 'selected' : ''}>${esc(o)}</option>`).join('')}
+      </select>
+      ${resetBtn('design', key, raw !== undefined)}
+    </div>
+  </div>`;
+}
+
+function designSystemBox(friendly) {
+  const all = presetList();
+  const saved = Array.isArray(state.customPresets) ? state.customPresets : [];
+  return `<div class="card">
+    <div class="card-head">
+      <div>
+        <h2>${friendly ? 'Design your look' : 'Design axes'}</h2>
+        <div class="hint">${friendly
+          ? 'Four decisions shape the whole installer. Mix any combination — everything is checked for readability.'
+          : '[design] axes: composition, material, type voice and readable install pacing (theme tag 41).'}</div>
+      </div>
+      <button type="button" class="btn tiny" data-design-surprise>${friendly ? 'Surprise me (with taste)' : 'Curated random'}</button>
+    </div>
+    ${friendly ? `<div class="hint-line">Start with a <strong>mood</strong> below, then refine composition, type and pace here.</div>` : ''}
+    <div class="grid two">
+      ${designSelect('composition', friendly ? 'Composition' : 'Composition', DESIGN_COMPOSITIONS)}
+      ${designSelect('material', friendly ? 'Material' : 'Material', DESIGN_MATERIALS)}
+      ${designSelect('type_voice', friendly ? 'Type voice' : 'Type voice', DESIGN_TYPE_VOICES)}
+      ${selectField('design', 'min_install_ms', friendly ? 'Minimum time to read install progress' : 'min_install_ms (0 = off)', ['1400', '2000', '3000', '0'])}
+    </div>
+    <div class="hint-line">Progress paces itself to at least ${esc(effVal('design', 'min_install_ms') || 1400)} ms on interactive installs (300 ms per stage), so short payloads stay readable. Silent installs never wait.</div>
+    <div class="divider"></div>
+    <div class="row">
+      <button type="button" class="btn tiny primary" data-design-save>${friendly ? 'Save this look as my preset' : 'Save as custom preset'}</button>
+      ${saved.length ? `<span class="faint">${saved.length} saved in %APPDATA%\\xwi\\presets</span>` : ''}
+    </div>
+    ${!friendly ? `<div class="hint-line">${all.length} presets available (${saved.length} saved by you).</div>` : ''}
+  </div>`;
+}
+
 export function renderAppearance() {
   if (!state.data) return '';
   const friendly = isFriendly();
@@ -478,6 +585,13 @@ export function renderAppearance() {
   const allPresets = presetList();
   const styles = allPresets.some((p) => p.id === currentPreset) ? allPresets : [...allPresets, presetMeta(currentPreset)];
   const currentMeta = presetMeta(currentPreset);
+  const collection = state.designCollection || 'All';
+  const brightness = state.designBrightness || 'all';
+  const filtered = styles.filter((p) =>
+    (collection === 'All' || (p.collection || 'Classic') === collection) &&
+    (brightness === 'all' || (p.brightness || 'light') === brightness));
+  const featured = filtered.slice(0, 6);
+  const shown = state.designShowAll || collection !== 'All' || brightness !== 'all' ? filtered : featured;
   const presetCard = (p) => {
     const active = currentPreset === p.id;
     return `<button type="button" class="preset-card ${active ? 'active' : ''}" data-preset="${esc(p.id)}" aria-pressed="${active}" title="${esc(p.hint)}" style="${presetStyleVars(p)}">
@@ -485,13 +599,13 @@ export function renderAppearance() {
       <span class="pc-body">
         <span class="pc-title">${esc(p.title)}</span>
         <span class="pc-sub">${esc(p.hint)}</span>
-        <span class="pc-id">${esc(p.id)}</span>
+        <span class="pc-id">${esc(p.collection || 'Classic')} · ${esc(p.composition || 'auto')} · ${esc(p.type_voice || 'system-ui')}</span>
       </span>
       ${active ? '<span class="preset-check" aria-hidden="true">&#10003;</span>' : ''}
     </button>`;
   };
-  const lightCards = styles.filter((p) => p.brightness !== 'dark').map(presetCard).join('');
-  const darkCards = styles.filter((p) => p.brightness === 'dark').map(presetCard).join('');
+  const lightCards = shown.filter((p) => p.brightness !== 'dark').map(presetCard).join('');
+  const darkCards = shown.filter((p) => p.brightness === 'dark').map(presetCard).join('');
   const coreColors = new Set(CORE_COLORS);
   const colorRows = COLOR_KEYS.map((k) => {
     const row = colorRow('color', k, friendly ? (FRIENDLY_COLOR_LABELS[k] || COLOR_LABELS[k]) : COLOR_LABELS[k], true);
@@ -519,18 +633,27 @@ export function renderAppearance() {
               ? `Choose a starting look. Your custom changes below are kept when you switch. <strong>${esc(currentMeta.title)}</strong>: ${esc(currentMeta.hint)}`
               : esc(currentMeta.hint || 'Base tokens; anything set below overrides the preset.')}</div></div>
           </div>
-          <div class="preset-group-title">${friendly ? 'Light styles' : 'Light base'}</div>
-          <div class="preset-grid" role="group" aria-label="Light style presets">
-            ${lightCards}
+          <div class="row" style="flex-wrap:wrap;gap:6px;margin-bottom:10px" role="group" aria-label="Style collections">
+            ${DESIGN_COLLECTIONS.filter((c) => c === 'All' || styles.some((p) => (p.collection || 'Classic') === c)).map((c) => `
+              <button type="button" class="pill ${collection === c ? 'active' : ''}" data-design-collection="${esc(c)}" aria-pressed="${collection === c}">${esc(c)}</button>`).join('')}
+            <span class="spacer"></span>
+            <select data-design-brightness aria-label="Filter by brightness" style="width:auto">
+              <option value="all" ${brightness === 'all' ? 'selected' : ''}>Any brightness</option>
+              <option value="light" ${brightness === 'light' ? 'selected' : ''}>Light</option>
+              <option value="dark" ${brightness === 'dark' ? 'selected' : ''}>Dark</option>
+            </select>
           </div>
+          ${lightCards ? `<div class="preset-group-title">${friendly ? 'Light styles' : 'Light base'}</div>
+          <div class="preset-grid" role="group" aria-label="Light style presets">${lightCards}</div>` : ''}
           ${darkCards ? `<div class="preset-group-title">${friendly ? 'Dark styles' : 'Dark base'}</div>
-          <div class="preset-grid" role="group" aria-label="Dark style presets">
-            ${darkCards}
+          <div class="preset-grid" role="group" aria-label="Dark style presets">${darkCards}</div>` : ''}
+          <div class="hint-line">${esc(shown.length)} of ${styles.length} design directions${friendly ? ' · each varies composition, material, type and palette — not just a hue.' : ' · switching presets keeps your overrides.'}</div>
+          ${collection === 'All' && brightness === 'all' && filtered.length > 6 ? `<div style="margin-top:8px">
+            <button type="button" class="btn tiny" data-design-showall>${state.designShowAll ? 'Show fewer styles' : `Show all ${filtered.length} styles`}</button>
           </div>` : ''}
-          <div class="hint-line">${friendly
-            ? 'Most styles include a matching dark or light version that Windows switches to automatically. Pick a dark style to start dark either way.'
-            : 'Paired styles follow the OS light/dark mode at runtime; switching presets keeps your overrides. Reset a field with <span class="mono">&#8634;</span> to fall back to the preset value.'}</div>
         </div>
+
+        ${designSystemBox(friendly)}
 
         <div class="card">
           <div class="card-head"><div><h2>Colors</h2><div class="hint">${friendly
@@ -553,6 +676,8 @@ export function renderAppearance() {
         </div>
 
         ${brandingBox()}
+
+        ${dragBox()}
 
         <div class="card">
           <div class="card-head"><div><h2>${friendly ? 'Window &amp; extras' : 'Window chrome &amp; layout'}</h2><div class="hint">${friendly
@@ -655,13 +780,13 @@ function showSheetModal(statusHtml, image = '', error = '') {
   const root = document.querySelector('#modal-root');
   if (!root) return;
   const dpi = Number(state.previewDpi) || 96;
-  const scenes = previewIds().map((id) => NAMES[id]).join(' / ');
+  const scenes = previewIds().map((id) => activeSceneName(id)).join(' / ');
   root.innerHTML = `<div class="modal-backdrop" data-modal-backdrop>
     <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="sheetTitle">
       <h2 id="sheetTitle">QA contact sheet</h2>
-      <p>All five built-in screens rendered by the real installer at ${esc(dpi)} DPI: ${esc(scenes)}.</p>
+      <p>${esc(scenes.length)} built-in screens rendered by the real installer at ${esc(dpi)} DPI: ${esc(scenes)}.</p>
       ${image
-        ? `<img class="contact-sheet-img" alt="Contact sheet of the five installer screens at ${esc(dpi)} DPI" src="data:image/png;base64,${image}">`
+        ? `<img class="contact-sheet-img" alt="Contact sheet of the installer screens at ${esc(dpi)} DPI" src="data:image/png;base64,${image}">`
         : statusHtml || `<div class="preview-error" role="alert">${esc(error || 'Contact sheet failed')}</div>`}
       <div class="modal-actions sheet-actions">
         ${error ? `<button type="button" class="btn tiny" data-sheet-retry>Try again</button>` : ''}
@@ -694,7 +819,7 @@ function showSheetModal(statusHtml, image = '', error = '') {
 
 async function loadQaSheet() {
   const dpi = Number(state.previewDpi) || 96;
-  showSheetModal(`<div class="contact-sheet-loading"><div class="spinner" aria-hidden="true"></div><div>Rendering all five screens at ${esc(dpi)} DPI...</div></div>`);
+  showSheetModal(`<div class="contact-sheet-loading"><div class="spinner" aria-hidden="true"></div><div>Rendering all ${esc(previewIds().length)} screens at ${esc(dpi)} DPI...</div></div>`);
   try {
     const image = await invoke('contact_sheet', { data: state.data, dpi });
     showSheetModal('', image);
@@ -820,7 +945,7 @@ document.addEventListener('input', (e) => {
   }
 });
 
-document.addEventListener('change', (e) => {
+document.addEventListener('change', async (e) => {
   const el = e.target;
   if (!state.data || !el.dataset) return;
 
@@ -829,6 +954,21 @@ document.addEventListener('change', (e) => {
     if (kind === 'bool') setRaw(section, key, el.checked);
     else setRaw(section, key, el.value);
     revealReset(el, section, key);
+    return;
+  }
+
+  if (el.dataset.ds) {
+    if (el.value === 'auto') delRaw('design', el.dataset.ds);
+    else setRaw('design', el.dataset.ds, el.value);
+    if (el.dataset.ds === 'type_voice' && state.data.theme.type?.family) {
+      delete state.data.theme.type.family;
+    }
+    await refreshNow();
+    return;
+  }
+  if (el.dataset.designBrightness) {
+    state.designBrightness = el.value;
+    requestRerender();
     return;
   }
 
@@ -888,8 +1028,70 @@ document.addEventListener('click', async (e) => {
 
   if (btn.dataset.preset) {
     state.data.theme.preset = btn.dataset.preset;
+    // A new direction brings its own axes; clear the previous one's design
+    // overrides (and an explicit font family from a previous type voice).
+    if (state.data.theme.design) delete state.data.theme.design;
+    if (state.data.theme.type?.family) delete state.data.theme.type.family;
     markEdited();
     await refreshNow();
+    return;
+  }
+
+  if (btn.dataset.designCollection) {
+    state.designCollection = btn.dataset.designCollection;
+    requestRerender();
+    return;
+  }
+  if (btn.dataset.designShowall !== undefined) {
+    state.designShowAll = !state.designShowAll;
+    requestRerender();
+    return;
+  }
+  if (btn.dataset.designSurprise !== undefined) {
+    // Pick a curated direction from the active collection, then apply one
+    // tasteful axis tweak from the compatibility matrix.
+    const pool = presetList().filter((p) =>
+      (state.designCollection === 'All' || (p.collection || 'Classic') === state.designCollection) &&
+      (state.designBrightness === 'all' || p.brightness === state.designBrightness) &&
+      p.composition && p.composition !== 'auto');
+    const choices = pool.length ? pool : presetList().filter((p) => p.composition && p.composition !== 'auto');
+    if (!choices.length) return;
+    const pick = choices[Math.floor(Math.random() * choices.length)];
+    state.data.theme.preset = pick.id;
+    delete state.data.theme.design;
+    delete state.data.theme.type?.family;
+    const allowed = tasteFor(pick);
+    const material = allowed.materials[Math.floor(Math.random() * allowed.materials.length)];
+    const voice = allowed.voices[Math.floor(Math.random() * allowed.voices.length)];
+    setRaw('design', 'composition', pick.composition);
+    setRaw('design', 'material', material);
+    setRaw('design', 'type_voice', voice);
+    toast(isFriendly() ? 'A fresh look for you' : 'Curated direction applied',
+          `${pick.title} · ${material} · ${voice}`, 'ok');
+    await refreshNow();
+    return;
+  }
+  if (btn.dataset.designSave !== undefined) {
+    const suggested = state.data.app?.name ? `${state.data.app.name} look` : 'My look';
+    openModal({
+      title: isFriendly() ? 'Save this look' : 'Save custom preset',
+      text: 'Give your design direction a name. It is saved locally in %APPDATA%\\xwi\\presets and appears under "Mine" in the gallery.',
+      input: { label: 'Name', value: suggested, placeholder: 'My look' },
+      buttons: [
+        { label: 'Save', kind: 'primary', onClick: async (value) => {
+          try {
+            const id = await invoke('save_custom_preset', { data: state.data, name: value || suggested });
+            state.customPresets = await invoke('custom_presets');
+            state.designCollection = 'Mine';
+            requestRerender();
+            toast('Look saved', `Saved as "${id}" under Mine.`, 'ok');
+          } catch (err) {
+            toast('Could not save that look', String(err), 'error');
+          }
+        } },
+        { label: 'Cancel', cancel: true },
+      ],
+    });
     return;
   }
 

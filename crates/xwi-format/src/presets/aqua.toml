@@ -1,0 +1,63 @@
+# Mac OS X 10.1-10.5 "Aqua" — rebuilt from Apple's HIG metrics and the
+# pixel-sampled Safari 3.2.3 ArtFile ramps (safariresearch/site/aqua.css).
+# Unified pinstripe titlebar, brushed chrome toolbar, etched 1px separations,
+# 5px clear/blue push buttons, centered engraved title, no step-counter chrome.
+[palette]
+paper = "#EDEDED"
+surface = "#F7F7F7"
+raised = "#D6D6D6"
+ink = "#171717"
+muted = "#4A4A4A"
+line = "#8C8C8C"
+brand = "#2666B8"
+good = "#176B45"
+bad = "#B42318"
+on_brand = "#FFFFFF"
+
+[color]
+bg = "{palette.paper}"
+surface = "{palette.surface}"
+surface_alt = "{palette.raised}"
+text = "{palette.ink}"
+muted = "{palette.muted}"
+accent = "{palette.brand}"
+border = "{palette.line}"
+success = "{palette.good}"
+danger = "{palette.bad}"
+on_accent = "{palette.on_brand}"
+
+[type]
+display_scale = 0.86
+body_scale = 0.90
+caption_scale = 0.90
+weight_display = 600
+weight_body = 400
+
+[space]
+base = 7.0
+scale = 0.9
+
+[shape]
+control = 5
+card = 11
+
+[motion]
+enter_ms = 220
+exit_ms = 100
+curve = "spring"
+spring_stiffness = 300.0
+spring_damping = 28.0
+
+[chrome]
+backdrop = "gradient"
+corner = "round"
+
+[layout]
+density = "compact"
+
+[design]
+composition = "aqua-sheet"
+material = "aqua"
+type_voice = "humanist"
+min_install_ms = 1600
+min_stage_ms = 380

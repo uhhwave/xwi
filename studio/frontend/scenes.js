@@ -1,7 +1,8 @@
 // Scenes tab: override built-in scenes (layout + ordered element list).
 import {
   state, esc, clone, markEdited, requestRerender, runValidation, toast,
-  SCENE_IDS, SCENE_NAMES, SCENE_LAYOUTS, ELEMENT_KINDS, ACTIONS, STYLES, openModal, isFriendly, defaultLocaleId,
+  SCENE_NAMES, SCENE_LAYOUTS, ELEMENT_KINDS, ACTIONS, STYLES, activeSceneIds, activeSceneName,
+  openModal, isFriendly, defaultLocaleId,
 } from './lib.js';
 
 const BIND_OPTIONS = ['progress', 'stage', 'percent', 'failure', 'install_dir', 'license'];
@@ -20,9 +21,10 @@ const BIND_LABELS = {
 const STYLE_LABELS = { default: 'Normal text', eyebrow: 'Small step label', detail: 'Supporting detail' };
 const LAYOUT_LABELS = {
   centered: 'Centered', 'hero-left': 'Large header on the left', split: 'Two columns', compact: 'Compact',
+  rail: 'Step rail (pkg)',
 };
 const NAMES = { ...SCENE_NAMES, 2: 'License' };
-const sceneIds = () => (state.data?.manifest?.license ? ['1', '2', ...SCENE_IDS.slice(1)] : SCENE_IDS);
+const sceneIds = activeSceneIds;
 
 const SCENE_DESCRIPTIONS = {
   1: 'First screen: welcomes people and explains what setup will do.',
@@ -31,6 +33,8 @@ const SCENE_DESCRIPTIONS = {
   4: 'Shows progress while files are installed.',
   5: 'Shown when installation finished successfully.',
   8: 'Shown if installation fails, with a retry option.',
+  10: 'Installation Type: choose optional components to include.',
+  11: 'DMG-style poster: drag the app icon onto the folder to install.',
 };
 
 const SVG_UP = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 10l4-4 4 4"/></svg>';
@@ -262,7 +266,7 @@ function overrideEditor(id, sc, friendly) {
 export function renderScenes() {
   if (!state.data) return '';
   const friendly = isFriendly();
-  if (!sceneIds().includes(state.editScene)) state.editScene = '1';
+  if (!sceneIds().includes(state.editScene)) state.editScene = sceneIds()[0];
   const { id, sc } = currentOverride();
   const required = state.schema.required_keys || [];
   return `<div class="hero">
@@ -270,7 +274,7 @@ export function renderScenes() {
         <div class="accent-rule"></div>
         <h1>${friendly ? 'Screens' : 'Scenes'}</h1>
         <p>${friendly
-          ? 'Your installer has five ready-made screens. See what each one shows, or customize a screen - the wording lives on the Text tab.'
+          ? `Your installer has ${sceneIds().length} ready-made screens. See what each one shows, or customize a screen - the wording lives on the Text tab.`
           : 'Customize the built-in installer scenes by overriding their layout and element order. Uncustomized scenes stay built-in.'}</p>
       </div>
     </div>
@@ -280,7 +284,7 @@ export function renderScenes() {
         ${sceneIds().map((sid) => {
           const custom = !!overrideFor(sid);
           return `<button type="button" class="pill ${sid === id ? 'active' : ''}" role="tab" aria-selected="${sid === id}" data-scene-pick="${sid}">
-            ${esc(NAMES[sid])}${custom ? ' <span class="tag accent">custom</span>' : ''}
+            ${esc(nameOf(sid))}${custom ? ' <span class="tag accent">custom</span>' : ''}
           </button>`;
         }).join('')}
       </div>
@@ -377,7 +381,7 @@ document.addEventListener('click', async (e) => {
     state.editScene = id;
     markEdited();
     await revalidateAndRender();
-    toast(`Screen ${NAMES[id] || id} customized`, 'The built-in design was copied into your project; edit it freely.', 'ok');
+    toast(`Screen ${nameOf(id) || id} customized`, 'The built-in design was copied into your project; edit it freely.', 'ok');
     return;
   }
 
@@ -386,10 +390,10 @@ document.addEventListener('click', async (e) => {
     const m = state.data.manifest;
     const friendly = isFriendly();
     openModal({
-      title: `Reset ${NAMES[id] || 'screen'} to the built-in design?`,
+      title: `Reset ${nameOf(id) || 'screen'} to the built-in design?`,
       text: friendly
-        ? `Your custom items for this screen are removed when you save, restoring the original ${NAMES[id] || id} screen.`
-        : `The [scenes.${id}] override is removed when you save, restoring the compiler's built-in ${NAMES[id] || id} scene.`,
+        ? `Your custom items for this screen are removed when you save, restoring the original ${nameOf(id) || id} screen.`
+        : `The [scenes.${id}] override is removed when you save, restoring the compiler's built-in ${nameOf(id) || id} scene.`,
       buttons: [
         { label: friendly ? 'Use built-in screen' : 'Reset to built-in', kind: 'danger', onClick: async () => {
           if (m.scenes && typeof m.scenes === 'object') {
@@ -398,7 +402,7 @@ document.addEventListener('click', async (e) => {
           }
           markEdited();
           await revalidateAndRender();
-          toast(`${NAMES[id] || 'Screen'} reset`, 'Now uses the built-in design.', 'info');
+          toast(`${nameOf(id) || 'Screen'} reset`, 'Now uses the built-in design.', 'info');
         } },
         { label: 'Cancel', cancel: true },
       ],

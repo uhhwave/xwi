@@ -38,6 +38,8 @@ pub mod op_flags {
     pub const PROMPT: u16 = 1 << 0;
     /// Shortcut: bit 1 = optional toggle starts checked.
     pub const SHORTCUT_DEFAULT_ON: u16 = 1 << 1;
+    /// WriteFile: bit 2 = component toggle starts checked.
+    pub const WRITEFILE_DEFAULT_ON: u16 = 1 << 2;
 }
 
 /// Built-in scene IDs.
@@ -51,6 +53,10 @@ pub mod scene_id {
     pub const UNINSTALL: u16 = 7;
     pub const FAILURE: u16 = 8;
     pub const UPDATE: u16 = 9;
+    /// pkg style only: component selection ("Installation Type").
+    pub const CUSTOMIZE: u16 = 10;
+    /// drag style only: drag-the-icon install scene.
+    pub const DRAG: u16 = 11;
 }
 
 /// Scene layouts.
@@ -59,6 +65,15 @@ pub mod layout {
     pub const HERO_LEFT: u16 = 1;
     pub const SPLIT: u16 = 2;
     pub const COMPACT: u16 = 3;
+    /// Left step rail + content (macOS Installer.app style, `[ui] style = "pkg"`).
+    pub const RAIL: u16 = 4;
+}
+
+/// Installer presentation style (`meta` tag 16, omitted when windows).
+pub mod ui_style {
+    pub const WINDOWS: u16 = 0;
+    pub const PKG: u16 = 1;
+    pub const DRAG: u16 = 2;
 }
 
 /// Text styles that give an element a role without new element kinds.
@@ -171,6 +186,22 @@ pub mod keys {
     /// Concrete "what happens" lists rendered as detail text.
     pub const WELCOME_DETAILS: &str = "welcome.details";
     pub const OPTIONS_BEFORE_INSTALL: &str = "options.before_install";
+    /// pkg style rail step labels and scene text.
+    pub const PKG_INTRODUCTION: &str = "pkg.introduction";
+    pub const PKG_LICENSE: &str = "pkg.license";
+    pub const PKG_DESTINATION: &str = "pkg.destination";
+    pub const PKG_INSTALL_TYPE: &str = "pkg.install_type";
+    pub const PKG_INSTALL: &str = "pkg.install";
+    pub const PKG_SUMMARY: &str = "pkg.summary";
+    pub const PKG_DESTINATION_TITLE: &str = "pkg.destination.title";
+    pub const PKG_DESTINATION_BODY: &str = "pkg.destination.body";
+    pub const PKG_CUSTOMIZE_TITLE: &str = "pkg.customize.title";
+    pub const PKG_CUSTOMIZE_BODY: &str = "pkg.customize.body";
+    /// drag style scene text.
+    pub const DRAG_TITLE: &str = "drag.title";
+    pub const DRAG_BODY: &str = "drag.body";
+    pub const DRAG_HINT: &str = "drag.hint";
+    pub const DRAG_INSTALL: &str = "drag.install";
     /// Optional keys for the license screen (English fallbacks in the runtime).
     pub const LICENSE_STEP: &str = "license.step";
     pub const LICENSE_TITLE: &str = "license.title";
@@ -216,6 +247,20 @@ pub mod keys {
         OPTIONS_STEP,
         WELCOME_DETAILS,
         OPTIONS_BEFORE_INSTALL,
+        PKG_INTRODUCTION,
+        PKG_LICENSE,
+        PKG_DESTINATION,
+        PKG_INSTALL_TYPE,
+        PKG_INSTALL,
+        PKG_SUMMARY,
+        PKG_DESTINATION_TITLE,
+        PKG_DESTINATION_BODY,
+        PKG_CUSTOMIZE_TITLE,
+        PKG_CUSTOMIZE_BODY,
+        DRAG_TITLE,
+        DRAG_BODY,
+        DRAG_HINT,
+        DRAG_INSTALL,
     ];
 
     /// Stage strings in execution order (index = stage slot).
@@ -363,6 +408,8 @@ pub struct Meta {
     pub license_text: String,
     /// Total uncompressed payload size in bytes (`meta` tag 15, omitted when 0).
     pub install_size: u64,
+    /// Presentation style (`meta` tag 16, omitted when 0/windows).
+    pub ui_style: u16,
 }
 
 // ---------------------------------------------------------------------------
@@ -399,6 +446,11 @@ pub enum OpKind {
         file_id: u32,
         path: String,
         attrs: u32,
+        /// Non-zero when the file belongs to an optional component
+        /// (`[[components]]`); tag 4, omitted when 0.
+        option_id: u32,
+        /// Component display name for its toggle (tag 5, omitted when empty).
+        option_label: String,
     },
     DeleteFile {
         path: String,
@@ -577,6 +629,120 @@ pub struct Theme {
     pub type_sizes: TypeSizes,
     pub layout: Layout,
     pub components: Components,
+    /// Drag-install feel (tag 40; defaults when the tag is absent).
+    pub drag: DragFeel,
+    /// Design-system axes and readable progress pacing (tag 41; omitted when default).
+    pub design: Design,
+}
+
+/// Orthogonal design axes and readable progress pacing (theme tag 41).
+/// All zero/None values mean "use the runtime's default design", so the
+/// v2/v2.1 byte layout of existing themes stays unchanged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Design {
+    /// 0 scene default, 1 editorial, 2 floating-card, 3 band, 4 luna-rail,
+    /// 5 aqua-sheet, 6 candy-shell.
+    pub composition: u16,
+    /// 0 auto, 1 flat, 2 mica, 3 paper, 4 frosted, 5 ink, 6 soft-card,
+    /// 7 aqua, 8 luna, 9 candy, 10 chrome, 11 cyber, 12 sticker.
+    pub material: u16,
+    /// 0 system-ui, 1 editorial-serif, 2 mono, 3 condensed, 4 humanist.
+    pub type_voice: u16,
+    /// Minimum total visible install/uninstall time in ms; None = default 1400, Some(0) = off.
+    pub min_install_ms: Option<u16>,
+    /// Minimum visible time per progress stage in ms; None = default 300, Some(0) = off.
+    pub min_stage_ms: Option<u16>,
+}
+
+impl Default for Design {
+    fn default() -> Self {
+        Self {
+            composition: 0,
+            material: 0,
+            type_voice: 0,
+            min_install_ms: None,
+            min_stage_ms: None,
+        }
+    }
+}
+
+impl Design {
+    pub const WIRE_LEN: usize = 10;
+    pub const PACING_UNSET: u16 = 0xFFFF;
+    pub const DEFAULT_MIN_INSTALL_MS: u16 = 1400;
+    pub const DEFAULT_MIN_STAGE_MS: u16 = 300;
+    pub const MAX_PACING_MS: u16 = 10_000;
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn word(&self) -> u16 {
+        self.min_install_ms.unwrap_or(Self::PACING_UNSET)
+    }
+
+    fn stage_word(&self) -> u16 {
+        self.min_stage_ms.unwrap_or(Self::PACING_UNSET)
+    }
+
+    pub fn to_wire(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(Self::WIRE_LEN);
+        for v in [
+            self.composition,
+            self.material,
+            self.type_voice,
+            self.word(),
+            self.stage_word(),
+        ] {
+            out.extend_from_slice(&u16_payload(v));
+        }
+        out
+    }
+
+    pub fn from_wire(p: &[u8]) -> Result<Self> {
+        if p.len() != Self::WIRE_LEN {
+            return Err(FormatError::FieldSize {
+                field: "theme.design",
+                expected: Self::WIRE_LEN,
+                actual: p.len(),
+            });
+        }
+        let at = |i: usize| u16::from_le_bytes([p[i * 2], p[i * 2 + 1]]);
+        let bad = |field: &'static str, value: u16| FormatError::InvalidValue {
+            field,
+            value: value.to_string(),
+        };
+        let composition = at(0);
+        let material = at(1);
+        let type_voice = at(2);
+        let install_word = at(3);
+        let stage_word = at(4);
+        if composition > 6 {
+            return Err(bad("theme.design.composition", composition));
+        }
+        if material > 12 {
+            return Err(bad("theme.design.material", material));
+        }
+        if type_voice > 4 {
+            return Err(bad("theme.design.type_voice", type_voice));
+        }
+        let pacing = |field: &'static str, word: u16| -> Result<Option<u16>> {
+            if word == Self::PACING_UNSET {
+                Ok(None)
+            } else if word <= Self::MAX_PACING_MS {
+                Ok(Some(word))
+            } else {
+                Err(bad(field, word))
+            }
+        };
+        Ok(Self {
+            composition,
+            material,
+            type_voice,
+            min_install_ms: pacing("theme.design.min_install_ms", install_word)?,
+            min_stage_ms: pacing("theme.design.min_stage_ms", stage_word)?,
+        })
+    }
 }
 
 /// Absolute text sizes in DIP. Replaces the hard-coded sizes in `ui.cpp`.
@@ -714,6 +880,83 @@ impl Branding {
     pub const MAX_HERO_BYTES: usize = 4 * 1024 * 1024;
 }
 
+/// Drag-install scene feel (theme tag 40; emitted only when non-default, so
+/// classic/pkg themes keep the exact v2/v2.1 byte layout).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DragFeel {
+    /// Icon edge in DIP; 0 follows theme `type.logo` (tag 40). Validated 0 or 48..=320.
+    pub icon_size: u16,
+    /// Stiffness of the velocity smoothing that feeds tilt while held (tag 40).
+    /// Positional follow is direct 1:1; these tokens shape feel, not lag.
+    pub follow_stiffness: f32,
+    /// Damping of the velocity smoothing that feeds tilt while held (tag 40).
+    pub follow_damping: f32,
+    /// Extra scale while held, 0..=0.5 (tag 40).
+    pub lift_scale: f32,
+    /// Max lean from horizontal velocity, degrees 0..=30 (tag 40). Default 3: larger values visibly wobble at coarse frame steps.
+    pub tilt_degrees: f32,
+    /// Magnetism radius as a fraction of folder width, 0..=2 (tag 40).
+    pub magnet_radius: f32,
+    /// Magnet pull strength at the folder centre, 0..=1 (tag 40).
+    pub magnet_strength: f32,
+    /// Folder pulse amplitude while magnetised, 0..=0.5 (tag 40).
+    pub pulse_amount: f32,
+    /// Master idle/entrance multiplier, 0..=3 (tag 40); 0 is fully calm.
+    pub motion_amount: f32,
+    /// 0 curved, 1 straight, 2 dash-flow, 3 none (tag 40).
+    pub arrow_style: u16,
+    /// Show the large poster title (tag 40).
+    pub show_title: bool,
+}
+
+impl Default for DragFeel {
+    fn default() -> Self {
+        Self {
+            icon_size: 0,
+            follow_stiffness: Self::DEFAULT_FOLLOW_STIFFNESS,
+            follow_damping: Self::DEFAULT_FOLLOW_DAMPING,
+            lift_scale: Self::DEFAULT_LIFT_SCALE,
+            tilt_degrees: Self::DEFAULT_TILT_DEGREES,
+            magnet_radius: Self::DEFAULT_MAGNET_RADIUS,
+            magnet_strength: Self::DEFAULT_MAGNET_STRENGTH,
+            pulse_amount: Self::DEFAULT_PULSE_AMOUNT,
+            motion_amount: Self::DEFAULT_MOTION_AMOUNT,
+            arrow_style: Self::DEFAULT_ARROW_STYLE,
+            show_title: true,
+        }
+    }
+}
+
+impl DragFeel {
+    pub const DEFAULT_ICON_SIZE: u16 = 0;
+    pub const DEFAULT_FOLLOW_STIFFNESS: f32 = 1200.0;
+    pub const DEFAULT_FOLLOW_DAMPING: f32 = 64.0;
+    pub const DEFAULT_LIFT_SCALE: f32 = 0.07;
+    pub const DEFAULT_TILT_DEGREES: f32 = 3.0;
+    pub const DEFAULT_MAGNET_RADIUS: f32 = 0.62;
+    pub const DEFAULT_MAGNET_STRENGTH: f32 = 0.55;
+    pub const DEFAULT_PULSE_AMOUNT: f32 = 0.06;
+    pub const DEFAULT_MOTION_AMOUNT: f32 = 1.0;
+    pub const DEFAULT_ARROW_STYLE: u16 = 2;
+
+    /// Fixed wire payload size: u16 icon, 8×f32 feel, u16 style, u8 title.
+    pub const WIRE_LEN: usize = 37;
+
+    pub fn has_extras(&self) -> bool {
+        self.icon_size != Self::DEFAULT_ICON_SIZE
+            || (self.follow_stiffness - Self::DEFAULT_FOLLOW_STIFFNESS).abs() > f32::EPSILON
+            || (self.follow_damping - Self::DEFAULT_FOLLOW_DAMPING).abs() > f32::EPSILON
+            || (self.lift_scale - Self::DEFAULT_LIFT_SCALE).abs() > f32::EPSILON
+            || (self.tilt_degrees - Self::DEFAULT_TILT_DEGREES).abs() > f32::EPSILON
+            || (self.magnet_radius - Self::DEFAULT_MAGNET_RADIUS).abs() > f32::EPSILON
+            || (self.magnet_strength - Self::DEFAULT_MAGNET_STRENGTH).abs() > f32::EPSILON
+            || (self.pulse_amount - Self::DEFAULT_PULSE_AMOUNT).abs() > f32::EPSILON
+            || (self.motion_amount - Self::DEFAULT_MOTION_AMOUNT).abs() > f32::EPSILON
+            || self.arrow_style != Self::DEFAULT_ARROW_STYLE
+            || self.show_title != true
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Chrome {
     pub backdrop: Backdrop,
@@ -821,6 +1064,12 @@ pub struct DecodedPlan {
 impl Plan {
     /// Cross-reference and field checks the runtime also performs.
     pub fn validate(&self) -> Result<()> {
+        if self.meta.ui_style > ui_style::DRAG {
+            return Err(FormatError::InvalidValue {
+                field: "meta.ui_style",
+                value: self.meta.ui_style.to_string(),
+            });
+        }
         if self.meta.app_id.is_empty() {
             return Err(FormatError::MissingField("meta.app_id"));
         }
@@ -841,6 +1090,39 @@ impl Plan {
         if self.locales.is_empty() {
             return Err(FormatError::MissingField("locales"));
         }
+        // Style tags and the scene set must agree. The runtime keys drag and
+        // Customize behaviour off scene ids 11/10, so a mismatched plan would
+        // silently lose its presentation flow.
+        let has_scene = |id: u16| self.scenes.iter().any(|s| s.id == id);
+        match self.meta.ui_style {
+            ui_style::PKG => {
+                if !has_scene(scene_id::CUSTOMIZE) || has_scene(scene_id::DRAG) {
+                    return Err(FormatError::InvalidValue {
+                        field: "meta.ui_style",
+                        value: format!("{} (scenes must include 10 and exclude 11)", self.meta.ui_style),
+                    });
+                }
+            }
+            ui_style::DRAG => {
+                if !has_scene(scene_id::DRAG) || has_scene(scene_id::CUSTOMIZE) ||
+                    has_scene(scene_id::WELCOME) || has_scene(scene_id::OPTIONS)
+                {
+                    return Err(FormatError::InvalidValue {
+                        field: "meta.ui_style",
+                        value: format!("{} (scenes must include 11 and exclude 1, 3, 10)", self.meta.ui_style),
+                    });
+                }
+            }
+            _ => {
+                if has_scene(scene_id::CUSTOMIZE) || has_scene(scene_id::DRAG) {
+                    return Err(FormatError::InvalidValue {
+                        field: "meta.ui_style",
+                        value: format!("{} (scenes 10/11 require pkg/drag style)", self.meta.ui_style),
+                    });
+                }
+            }
+        }
+
         let mut locale_ids = HashSet::new();
         for table in &self.locales {
             if table.locale_id.is_empty() {
@@ -868,6 +1150,12 @@ impl Plan {
                 return Err(FormatError::Duplicate {
                     what: "scene_id",
                     value: scene.id.to_string(),
+                });
+            }
+            if scene.layout > layout::RAIL {
+                return Err(FormatError::InvalidValue {
+                    field: "scene.layout",
+                    value: scene.layout.to_string(),
                 });
             }
             for element in &scene.elements {
@@ -972,7 +1260,36 @@ impl OpKind {
         };
         match self {
             OpKind::CreateDir { path, .. } => check_path(path),
-            OpKind::WriteFile { path, .. } => check_path(path),
+            OpKind::WriteFile {
+                path,
+                option_id,
+                option_label,
+                ..
+            } => {
+                check_path(path)?;
+                if *option_id != 0 && option_label.is_empty() {
+                    return Err(FormatError::InvalidValue {
+                        field: "op.write_file.option_label",
+                        value: "component files need a label".to_string(),
+                    });
+                }
+                if *option_id == 0 && !option_label.is_empty() {
+                    return Err(FormatError::InvalidValue {
+                        field: "op.write_file.option_label",
+                        value: "label without option_id".to_string(),
+                    });
+                }
+                if option_label
+                    .chars()
+                    .any(|c| (c as u32) < 0x20 || c == '\u{7F}')
+                {
+                    return Err(FormatError::InvalidValue {
+                        field: "op.write_file.option_label",
+                        value: "control characters".to_string(),
+                    });
+                }
+                Ok(())
+            }
             OpKind::DeleteFile { path } => check_path(path),
             OpKind::RegSet {
                 key,
@@ -1207,6 +1524,38 @@ impl Theme {
                 value: self.branding.hero_opacity.to_string(),
             });
         }
+        // Drag feel ranges mirror the TOML writer check so a hand-built or
+        // corrupt plan cannot drive the chase spring/magnetism unbounded.
+        let drag = &self.drag;
+        if !(drag.icon_size == 0 || (48..=320).contains(&drag.icon_size)) {
+            return Err(FormatError::InvalidValue {
+                field: "theme.drag.icon_size",
+                value: drag.icon_size.to_string(),
+            });
+        }
+        for (field, value, lo, hi) in [
+            ("theme.drag.follow_stiffness", drag.follow_stiffness, 1.0_f32, 4000.0_f32),
+            ("theme.drag.follow_damping", drag.follow_damping, 0.0, 400.0),
+            ("theme.drag.lift_scale", drag.lift_scale, 0.0, 0.5),
+            ("theme.drag.tilt_degrees", drag.tilt_degrees, 0.0, 30.0),
+            ("theme.drag.magnet_radius", drag.magnet_radius, 0.0, 2.0),
+            ("theme.drag.magnet_strength", drag.magnet_strength, 0.0, 1.0),
+            ("theme.drag.pulse_amount", drag.pulse_amount, 0.0, 0.5),
+            ("theme.drag.motion_amount", drag.motion_amount, 0.0, 3.0),
+        ] {
+            if !value.is_finite() || value < lo || value > hi {
+                return Err(FormatError::InvalidValue {
+                    field,
+                    value: value.to_string(),
+                });
+            }
+        }
+        if drag.arrow_style > 3 {
+            return Err(FormatError::InvalidValue {
+                field: "theme.drag.arrow_style",
+                value: drag.arrow_style.to_string(),
+            });
+        }
         for (field, bytes, max) in [
             (
                 "theme.branding.logo",
@@ -1239,7 +1588,10 @@ impl Theme {
     }
 
     fn window_too_small(&self) -> bool {
-        self.layout.window_width < 640 || self.layout.window_height < 480
+        self.layout.window_width < 640
+            || self.layout.window_width > 4096
+            || self.layout.window_height < 480
+            || self.layout.window_height > 4096
     }
 }
 
@@ -1298,6 +1650,9 @@ fn encode_meta(meta: &Meta) -> Vec<u8> {
     if meta.install_size != 0 {
         put_tlv1(&mut out, 15, &meta.install_size.to_le_bytes());
     }
+    if meta.ui_style != 0 {
+        put_tlv1(&mut out, 16, &u16_payload(meta.ui_style));
+    }
     out
 }
 
@@ -1312,10 +1667,16 @@ fn encode_op(kind: &OpKind, flags: u16) -> Vec<u8> {
             file_id,
             path,
             attrs,
+            option_id,
+            option_label,
         } => {
             put_tlv1(&mut fields, 1, &u32_payload(*file_id));
             put_tlv1(&mut fields, 2, &str_payload(path));
             put_tlv1(&mut fields, 3, &u32_payload(*attrs));
+            if *option_id != 0 {
+                put_tlv1(&mut fields, 4, &u32_payload(*option_id));
+                put_tlv1(&mut fields, 5, &str_payload(option_label));
+            }
         }
         OpKind::DeleteFile { path } => {
             put_tlv1(&mut fields, 1, &str_payload(path));
@@ -1551,7 +1912,7 @@ fn encode_theme(theme: &Theme) -> Vec<u8> {
     }
     put_tlv1(&mut out, 35, &components);
 
-    // Optional v2.1 tokens (tags 36-39). Emitted only when used/non-default so
+    // Optional v2.1 tokens (tags 36-40). Emitted only when used/non-default so
     // themes without branding or motion extras keep the v2 byte layout.
     let m = &theme.motion;
     if m.has_extras() {
@@ -1575,6 +1936,28 @@ fn encode_theme(theme: &Theme) -> Vec<u8> {
     }
     if (theme.branding.hero_opacity - Branding::DEFAULT_HERO_OPACITY).abs() > f32::EPSILON {
         put_tlv1(&mut out, 39, &f32_payload(theme.branding.hero_opacity));
+    }
+    if theme.drag.has_extras() {
+        let mut payload = Vec::with_capacity(DragFeel::WIRE_LEN);
+        payload.extend_from_slice(&u16_payload(theme.drag.icon_size));
+        for v in [
+            theme.drag.follow_stiffness,
+            theme.drag.follow_damping,
+            theme.drag.lift_scale,
+            theme.drag.tilt_degrees,
+            theme.drag.magnet_radius,
+            theme.drag.magnet_strength,
+            theme.drag.pulse_amount,
+            theme.drag.motion_amount,
+        ] {
+            payload.extend_from_slice(&f32_payload(v));
+        }
+        payload.extend_from_slice(&u16_payload(theme.drag.arrow_style));
+        payload.push(u8::from(theme.drag.show_title));
+        put_tlv1(&mut out, 40, &payload);
+    }
+    if !theme.design.is_default() {
+        put_tlv1(&mut out, 41, &theme.design.to_wire());
     }
     out
 }
@@ -1700,6 +2083,10 @@ fn parse_op(op_code: u16, payload: &[u8]) -> Result<OpKind> {
             file_id: wire::req_u32(&fields, 1, "op.write_file.file_id")?,
             path: wire::req_str(&fields, 2, "op.write_file.path")?.to_string(),
             attrs: wire::req_u32(&fields, 3, "op.write_file.attrs")?,
+            option_id: wire::field_u32(&fields, 4, "op.write_file.option_id")?.unwrap_or(0),
+            option_label: wire::field_str(&fields, 5, "op.write_file.option_label")?
+                .unwrap_or("")
+                .to_string(),
         },
         3 => OpKind::DeleteFile {
             path: wire::req_str(&fields, 1, "op.delete_file.path")?.to_string(),
@@ -1813,6 +2200,7 @@ fn decode_meta(payload: &[u8]) -> Result<Meta> {
             .unwrap_or("")
             .to_string(),
         install_size: wire::field_u64(&fields, 15, "meta.install_size")?.unwrap_or(0),
+        ui_style: wire::field_u16(&fields, 16, "meta.ui_style")?.unwrap_or(0),
     })
 }
 
@@ -1976,7 +2364,7 @@ fn decode_theme(payload: &[u8]) -> Result<Theme> {
         "theme.components",
     )?;
 
-    // Optional tags 36-39 (motion extras, branding pixels + opacity).
+    // Optional tags 36-40 (motion extras, branding, drag feel).
     let mut hover_ms = Motion::DEFAULT_HOVER_MS;
     let mut press_ms = Motion::DEFAULT_PRESS_MS;
     let mut stagger_ms = Motion::DEFAULT_STAGGER_MS;
@@ -2018,6 +2406,58 @@ fn decode_theme(payload: &[u8]) -> Result<Theme> {
         }
         branding.hero_opacity = value;
     }
+    let mut drag = DragFeel::default();
+    if let Some(p) = wire::find(&fields, 40, "theme.drag")? {
+        if p.len() != DragFeel::WIRE_LEN {
+            return Err(FormatError::FieldSize {
+                field: "theme.drag",
+                expected: DragFeel::WIRE_LEN,
+                actual: p.len(),
+            });
+        }
+        let u16_at = |i: usize| u16::from_le_bytes([p[i], p[i + 1]]);
+        let f32_at = |off: usize| {
+            f32::from_bits(u32::from_le_bytes([p[off], p[off + 1], p[off + 2], p[off + 3]]))
+        };
+        drag.icon_size = u16_at(0);
+        drag.follow_stiffness = f32_at(2);
+        drag.follow_damping = f32_at(6);
+        drag.lift_scale = f32_at(10);
+        drag.tilt_degrees = f32_at(14);
+        drag.magnet_radius = f32_at(18);
+        drag.magnet_strength = f32_at(22);
+        drag.pulse_amount = f32_at(26);
+        drag.motion_amount = f32_at(30);
+        drag.arrow_style = u16_at(34);
+        drag.show_title = p[DragFeel::WIRE_LEN - 1] != 0;
+        // Range-check here too: most paths call validate(), but a caller
+        // that skips it must still never see unbounded feel values.
+        let bad = |field: &'static str, value: String| FormatError::InvalidValue { field, value };
+        if !(drag.icon_size == 0 || (48..=320).contains(&drag.icon_size)) {
+            return Err(bad("theme.drag.icon_size", drag.icon_size.to_string()));
+        }
+        for (field, value, lo, hi) in [
+            ("theme.drag.follow_stiffness", drag.follow_stiffness, 1.0_f32, 4000.0_f32),
+            ("theme.drag.follow_damping", drag.follow_damping, 0.0, 400.0),
+            ("theme.drag.lift_scale", drag.lift_scale, 0.0, 0.5),
+            ("theme.drag.tilt_degrees", drag.tilt_degrees, 0.0, 30.0),
+            ("theme.drag.magnet_radius", drag.magnet_radius, 0.0, 2.0),
+            ("theme.drag.magnet_strength", drag.magnet_strength, 0.0, 1.0),
+            ("theme.drag.pulse_amount", drag.pulse_amount, 0.0, 0.5),
+            ("theme.drag.motion_amount", drag.motion_amount, 0.0, 3.0),
+        ] {
+            if !value.is_finite() || value < lo || value > hi {
+                return Err(bad(field, value.to_string()));
+            }
+        }
+        if drag.arrow_style > 3 {
+            return Err(bad("theme.drag.arrow_style", drag.arrow_style.to_string()));
+        }
+    }
+    let design = match wire::find(&fields, 41, "theme.design")? {
+        Some(p) => Design::from_wire(p)?,
+        None => Design::default(),
+    };
 
     Ok(Theme {
         colors: Colors {
@@ -2103,6 +2543,8 @@ fn decode_theme(payload: &[u8]) -> Result<Theme> {
             ring_radius: comp[3],
             button_height: comp[4],
         },
+        drag,
+        design,
     })
 }
 
@@ -2406,6 +2848,8 @@ mod tests {
                 ring_radius: 56.0,
                 button_height: 36.0,
             },
+            drag: DragFeel::default(),
+            design: Design::default(),
         }
     }
 
@@ -2428,6 +2872,7 @@ mod tests {
                 min_windows_build: 0,
                 license_text: String::new(),
                 install_size: 0,
+                ui_style: 0,
             },
             ops: vec![
                 Op::new(OpKind::CreateDir {
@@ -2440,6 +2885,8 @@ mod tests {
                         file_id: 0,
                         path: "app.exe".into(),
                         attrs: 0,
+                        option_id: 0,
+                        option_label: String::new(),
                     },
                 ),
                 Op::with_flags(
@@ -2448,6 +2895,8 @@ mod tests {
                         file_id: 1,
                         path: "docs/readme.txt".into(),
                         attrs: 0,
+                        option_id: 0,
+                        option_label: String::new(),
                     },
                 ),
                 Op::new(OpKind::Shortcut {
@@ -2501,6 +2950,35 @@ mod tests {
         assert!(decoded.warnings.is_empty());
         assert_eq!(decoded.plan, plan);
         assert_eq!(decoded.plan.encode(), bytes);
+    }
+
+    #[test]
+    fn ui_style_must_agree_with_scene_set() {
+        let mut pkg = sample_plan();
+        pkg.meta.ui_style = ui_style::PKG;
+        assert!(pkg.validate().is_err()); // no scene 10
+        pkg.scenes.push(Scene {
+            id: scene_id::CUSTOMIZE,
+            layout: layout::RAIL,
+            elements: vec![],
+        });
+        pkg.validate().unwrap();
+
+        let mut drag = sample_plan();
+        drag.meta.ui_style = ui_style::DRAG;
+        assert!(drag.validate().is_err()); // no scene 11, still has 1/3
+        drag.scenes.retain(|s| s.id != scene_id::WELCOME && s.id != scene_id::OPTIONS);
+        drag.scenes.push(Scene {
+            id: scene_id::DRAG,
+            layout: layout::CENTERED,
+            elements: vec![],
+        });
+        drag.validate().unwrap();
+
+        // Windows style cannot carry scenes 10/11.
+        let mut windows = pkg;
+        windows.meta.ui_style = ui_style::WINDOWS;
+        assert!(windows.validate().is_err());
     }
 
     #[test]
@@ -2979,14 +3457,53 @@ mod tests {
         assert_eq!(decoded.branding.hero, jpg);
         assert_eq!(decoded.motion.progress_curve, Curve::EaseInOut);
 
-        // Unknown optional tags appended after tag 39 are skipped by the reader.
+        // Unknown optional tags appended after tag 41 are skipped by the reader.
         let mut with_unknown = bytes.clone();
-        put_tlv1(&mut with_unknown, 40, &[1, 2, 3]);
+        put_tlv1(&mut with_unknown, 42, &[1, 2, 3]);
         assert_eq!(decode_theme(&with_unknown).unwrap(), plan.theme);
 
         plan.validate().unwrap();
         let plan_bytes = plan.encode();
         assert_eq!(Plan::decode(&plan_bytes).unwrap().plan, plan);
+    }
+
+    #[test]
+    fn drag_feel_round_trips_and_omits_at_defaults() {
+        let mut theme = minimal_theme();
+        // Defaults omit tag 40 entirely (byte layout unchanged).
+        let bytes = encode_theme(&theme);
+        assert!(!has_tlv_tag(&bytes, 40));
+        assert_eq!(decode_theme(&bytes).unwrap(), theme);
+
+        theme.drag.icon_size = 160;
+        theme.drag.follow_stiffness = 700.0;
+        theme.drag.magnet_strength = 0.8;
+        theme.drag.motion_amount = 0.0;
+        theme.drag.arrow_style = 0;
+        theme.drag.show_title = false;
+        theme.validate().unwrap();
+        let bytes = encode_theme(&theme);
+        assert!(has_tlv_tag(&bytes, 40));
+        assert_eq!(decode_theme(&bytes).unwrap(), theme);
+
+        // Out-of-range feel values are rejected by validate().
+        theme.drag.follow_stiffness = 0.0;
+        assert!(matches!(
+            theme.validate(),
+            Err(FormatError::InvalidValue {
+                field: "theme.drag.follow_stiffness",
+                ..
+            })
+        ));
+        theme.drag.follow_stiffness = DragFeel::DEFAULT_FOLLOW_STIFFNESS;
+        theme.drag.arrow_style = 9;
+        assert!(matches!(
+            theme.validate(),
+            Err(FormatError::InvalidValue {
+                field: "theme.drag.arrow_style",
+                ..
+            })
+        ));
     }
 
     #[test]

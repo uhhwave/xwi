@@ -99,6 +99,7 @@ u16 as 2 bytes, u32 as 4 bytes).
 | 13 | min_windows_build | u32, optional; omitted when 0 (`RtlGetVersion().dwBuildNumber` floor) |
 | 14 | license_text | string (UTF-8), optional; omitted when empty; embedded license document shown on scene 2 |
 | 15 | install_size | u64, optional; omitted when 0; total uncompressed payload size shown on the Options scene |
+| 16 | ui_style | u16, optional; omitted when 0 (windows); 1 = pkg step rail, 2 = drag-to-install. `Plan::validate` requires scene 10 for pkg, scene 11 (and no 1/3/10) for drag, and forbids 10/11 in windows style |
 
 ## Ops section
 
@@ -121,8 +122,8 @@ directory itself before executing ops.
 | Code | Op | Fields |
 |---|---|---|
 | 1 | CREATE_DIR | 1: path string; 2: attrs u32 |
-| 2 | WRITE_FILE | 1: file_id u32; 2: path string; 3: attrs u32. Op flags: bit 0 overwrite, bit 1 backup existing |
-| 3 | DELETE_FILE | 1: path string. Op flags: bit 0 allow missing |
+| 2 | WRITE_FILE | 1: file_id u32; 2: path string; 3: attrs u32; 4: optional component `option_id` u32; 5: optional component label string. Op flags: bit 0 overwrite, bit 1 backup existing, bit 2 component toggle checked by default |
+| 3 | DELETE_FILE | 1: path string. Op flags: bit 0 allow missing. The runtime journals a restore entry and renames the target aside (write-ahead), so rollback after a later failure restores the deleted file; committed cleanup removes the backup |
 | 4 | REG_SET | 1: hive u16; 2: key string; 3: value name string (empty = default value); 4: type u16; 5: data bytes |
 | 5 | REG_DELETE | 1: hive u16; 2: key string; 3: value name string. Op flags: bit 0 delete whole key |
 | 6 | SHORTCUT | 1: location u16; 2: name string (no `.lnk`); 3: target string; 4: args string; 5: aumid string; 6: icon string; 7: optional `option_id` u32. Op flags: bit 1 toggle checked by default |
@@ -144,8 +145,13 @@ Enums:
 - A `SHORTCUT` with optional `option_id` (tag 7, omitted when 0) gets an
   Options checkbox; when unchecked the `.lnk` is not created. Flag bit 1 marks
   the toggle checked by default, which silent installs honor.
+- A `WRITE_FILE` with a component `option_id` (tag 4) and label (tag 5; both
+  present together or both absent) gets a toggle on the pkg Customize scene;
+  when off, the file is skipped (bit 2 marks it checked by default, honored
+  by silent and drag installs). `default_on = false` is only authorable in
+  pkg style. Skipped files are not journaled.
 
-v1 executes ops 1-10; ops 11 and 12 are reserved and skipped with a warning.
+v2 executes ops 1-10; ops 11 and 12 are reserved and skipped with a warning.
 `PREREQ` (9) runs before any directory, file or registry change, honoring
 `success_codes` and treating `reboot_code` as a reboot recommendation;
 `ASSOC` (7) registers extensions/ProgIDs/verb commands under
@@ -177,9 +183,13 @@ scene_id u16 | layout u16 | length u32 | elements[]
 ```
 
 Built-in scene IDs: 1 welcome, 2 license, 3 options, 4 progress, 5 finish,
-6 maintenance, 7 uninstall, 8 failure, 9 update.
+6 maintenance, 7 uninstall, 8 failure, 9 update, 10 customize (pkg style
+only), 11 drag (drag style only). Scene *order* in the plan is the runtime's
+navigation order, so the writer emits the pkg flow as 1, [2,] 3, 10, 4, 5, 8
+and the drag flow as 11, [2,] 4, 5, 8.
 
-Layout variants: 0 centered, 1 hero-left, 2 split, 3 compact (update window).
+Layout variants: 0 centered, 1 hero-left, 2 split, 3 compact (update window),
+4 rail (pkg style: left step rail + content).
 
 Each element is:
 
@@ -199,7 +209,7 @@ appear in child order. Element props are TLV records:
 | 5 | flags | u32 |
 | 6 | action | u16 (buttons) |
 
-Element header `flags` and prop 5 `flags` are reserved and written as 0 in v1;
+Element header `flags` and prop 5 `flags` are reserved and written as 0 in v2;
 the runtime ignores unknown bits. Elements without text omit `text_id`.
 `text_id` must resolve in the default locale, except the optional `license.*`
 step/title/body/accept/continue keys, which fall back to English in the
@@ -214,8 +224,21 @@ text; other values are reserved. `icon_id` 0 is none. Button
 7 browse (open the runtime folder picker for the install-directory field,
   titled by `options.browse_title`; the chosen folder gets the app folder name
   appended unless its leaf already matches, so picking `D:\Apps` installs into
-  `D:\Apps\<AppFolder>`);
+  `D:\Apps\<AppFolder>`), 8 repair, 9 uninstall-now, 10 goto-uninstall
+(actions 8-10 exist only in runtime-built maintenance scenes — scene 6 in
+setup `--repair` mode and in the uninstaller — and are never emitted by the
+writer into a plan);
 unknown actions are treated as 0. No script evaluation occurs anywhere.
+
+**Repair:** `setup.exe --repair` (optionally `/S`) verifies the committed
+`unins000.dat` journal against the setup archive: every journaled file must
+exist with the recorded BLAKE3/size, missing or corrupt files are
+re-extracted, missing shortcuts are recreated, and the journal is rewritten
+(replaced entries are journaled fresh; intermediate `.xwi-bak` backups are
+removed before commit). Registry, association, and environment drift is
+intentionally not repaired. The uninstaller carries no archive, so its
+maintenance Repair button delegates to a Setup executable found next to the
+install; silent `unins000.exe --repair /S` exits 3 with guidance instead.
 
 ## Theme section
 
@@ -269,6 +292,8 @@ little-endian. Unknown tags are skipped.
 | 37 | branding logo | Raw encoded image bytes (PNG, JPEG, BMP or GIF magic; at most 1 MiB). Optional; omitted when empty. |
 | 38 | branding hero | Raw encoded image bytes (same formats; at most 4 MiB). Optional; omitted when empty. |
 | 39 | branding hero_opacity | f32 in 0..=1 (default 0.35). Optional; omitted at the default. |
+| 40 | drag feel | u16 icon_size (0 or 48..=320 DIP), 8 f32 (follow stiffness 1..=4000, follow damping 0..=400, lift scale 0..=0.5, tilt degrees 0..=30, magnet radius 0..=2, magnet strength 0..=1, pulse 0..=0.5, motion amount 0..=3), u16 arrow style (0 curved, 1 straight, 2 flow, 3 none), u8 show title. Optional; omitted when all fields equal defaults. |
+| 41 | design axes & pacing | 5 u16 (10 bytes): composition (0 auto, 1 editorial, 2 floating-card, 3 band, 4 luna-rail, 5 aqua-sheet, 6 candy-shell), material (0 auto, 1 flat, 2 mica, 3 paper, 4 frosted, 5 ink, 6 soft-card, 7 aqua, 8 luna, 9 candy, 10 chrome, 11 cyber, 12 sticker), type_voice (0 system-ui, 1 editorial-serif, 2 mono, 3 condensed, 4 humanist), min_install_ms (0..=10000 or 0xFFFF = default 1400), min_stage_ms (0..=10000 or 0xFFFF = default 300). Optional; omitted when all fields equal defaults. |
 
 The runtime picks the light or dark palette from the OS setting, overrides
 `bg`/`surface` from the high-contrast palette, and disables Mica/acrylic when
@@ -277,7 +302,7 @@ emitted only when the theme file defines a light / dark variant palette, and a
 theme that defines only `[color]` keeps that palette in either OS mode rather
 than inheriting a built-in variant. The runtime maps accent to the system
 accent when tag 6 is all-zero. Tags 28-29 are always 0; UI asset references are
-deferred. Every numeric token (33-39) is consumed by the runtime - none are
+deferred. Every numeric token (33-40) is consumed by the runtime - none are
 decorative
 
 Motion extras (tag 36): `hover_ms` smooths hover fades, `press_ms` smooths
@@ -298,6 +323,24 @@ presents the steady vector palette first and fades decoded images in when ready.
 A decode failure is logged and falls back to the vector mark; empty branding
 leaves the built-in look. `--snapshot` renders the steady, deterministic frame
 (no animation layers) and decodes branding synchronously before writing.
+
+Design axes (tag 41): `composition` overrides scene layout geometry
+(editorial hairline column, centered floating card, top hero band),
+`material` overrides DWM backdrop and surface framing, and `type_voice`
+selects an inbox Windows font for every text role. `min_install_ms` /
+`min_stage_ms` add cancellable pre-commit pacing at stage boundaries so
+short installs remain readable; `0` disables pacing and `0xFFFF` means the
+runtime default (1400 / 300 ms). Silent installs never pace.
+
+Drag feel (tag 40): the held icon follows the pointer 1:1, clamped inside the
+client area below the caption strip; `follow_stiffness` / `follow_damping`
+smooth only the velocity signal feeding `lift_scale`/`tilt_degrees`; magnet
+radius/strength pull it toward the folder, `pulse_amount`
+breathes the folder while magnetised, and `motion_amount` scales idle motion
+(0 = calm still poster, also frozen under reduced motion). `arrow_style`
+selects the artwork arrow (curved bezier, straight, animated dash flow toward
+the folder, or none); `icon_size` 0 follows `type.logo`. Older readers skip
+tag 40/41 and use built-in defaults.
 
 ## Locales section
 

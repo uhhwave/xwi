@@ -277,11 +277,32 @@ fn theme_command(manifest: &Path, file: Option<&Path>) -> CliResult<i32> {
         (hi + 0.05) / (lo + 0.05)
     }
 
+    // Effective window for drag style is decided at compile time; report the
+    // same value the installer will actually use, not the raw theme default.
+    let mut style = xwi_format::manifest::UiStyleName::Windows;
+    let mut drag_window: Vec<u16> = Vec::new();
+    let mut theme_window_explicit = false;
     let theme = match file {
         Some(path) => xwi_format::theme::load_theme(path),
-        None => xwi_format::compile::load_project(manifest).map(|p| p.theme),
+        None => xwi_format::compile::load_project(manifest).map(|p| {
+            style = p.manifest.ui.style;
+            drag_window = p.manifest.ui.drag_window.clone();
+            theme_window_explicit = p.theme_window_explicit;
+            p.theme
+        }),
     }
     .map_err(|e| CliError::new(EXIT_VALIDATION, e.to_string()))?;
+    let mut effective_width = theme.layout.window_width;
+    let mut effective_height = theme.layout.window_height;
+    if style == xwi_format::manifest::UiStyleName::Drag {
+        if drag_window.len() == 2 {
+            effective_width = drag_window[0];
+            effective_height = drag_window[1];
+        } else if !theme_window_explicit && effective_width == 900 && effective_height == 560 {
+            effective_width = 640;
+            effective_height = 480;
+        }
+    }
     theme
         .validate()
         .map_err(|e| CliError::new(EXIT_VALIDATION, e.to_string()))?;
@@ -310,6 +331,13 @@ fn theme_command(manifest: &Path, file: Option<&Path>) -> CliResult<i32> {
             contrast(theme.colors.muted, theme.colors.surface)
         );
     }
+    if let Some(light) = theme.light {
+        println!("light palette  {}", hex(light.bg));
+        println!(
+            "light text/surface contrast {:>5.2}:1 (AA needs 4.5:1)",
+            contrast(light.text, light.surface)
+        );
+    }
     if let Some(dark) = theme.dark {
         println!("dark palette   {}", hex(dark.bg));
         println!(
@@ -323,10 +351,7 @@ fn theme_command(manifest: &Path, file: Option<&Path>) -> CliResult<i32> {
     );
     println!(
         "layout         {} window, {} progress, brand={} medallion={}",
-        format!(
-            "{}x{}",
-            theme.layout.window_width, theme.layout.window_height
-        ),
+        format!("{}x{}", effective_width, effective_height),
         if theme.layout.progress_style == 1 {
             "bar"
         } else {
@@ -334,6 +359,60 @@ fn theme_command(manifest: &Path, file: Option<&Path>) -> CliResult<i32> {
         },
         theme.layout.show_brand,
         theme.layout.show_medallion
+    );
+    println!(
+        "layout         density {}, align {}, scope={}, publisher={}",
+        ["compact", "cozy", "relaxed"]
+            .get(theme.layout.density as usize)
+            .copied()
+            .unwrap_or("?"),
+        if theme.layout.button_align == 1 {
+            "center"
+        } else {
+            "trailing"
+        },
+        theme.layout.show_scope,
+        theme.layout.show_publisher
+    );
+    if !theme.design.is_default() {
+        let d = &theme.design;
+        println!(
+            "design         composition={}, material={}, voice={}, min_install={}, min_stage={}",
+            ["auto", "editorial", "floating-card", "band", "luna-rail", "aqua-sheet",
+             "candy-shell"]
+                .get(d.composition as usize).copied().unwrap_or("?"),
+            ["auto", "flat", "mica", "paper", "frosted", "ink", "soft-card",
+             "aqua", "luna", "candy", "chrome", "cyber", "sticker"]
+                .get(d.material as usize).copied().unwrap_or("?"),
+            ["system-ui", "editorial-serif", "mono", "condensed", "humanist"]
+                .get(d.type_voice as usize).copied().unwrap_or("?"),
+            d.min_install_ms.unwrap_or(xwi_format::plan::Design::DEFAULT_MIN_INSTALL_MS),
+            d.min_stage_ms.unwrap_or(xwi_format::plan::Design::DEFAULT_MIN_STAGE_MS)
+        );
+    }
+    if style == xwi_format::manifest::UiStyleName::Drag {
+        let d = &theme.drag;
+        println!(
+            "drag           icon {}, arrow {}, title={}, motion {:.2}, magnet {:.2}/{:.2}, tilt {:.1} deg",
+            if d.icon_size == 0 { "type.logo".into() } else { format!("{} DIP", d.icon_size) },
+            ["curved", "straight", "flow", "none"]
+                .get(d.arrow_style as usize)
+                .copied()
+                .unwrap_or("?"),
+            d.show_title,
+            d.motion_amount,
+            d.magnet_radius,
+            d.magnet_strength,
+            d.tilt_degrees
+        );
+    }
+    println!(
+        "components     ring stroke {:.0} r{:.0}, button h{:.0}, borders card {:.0} control {:.0}",
+        theme.components.ring_stroke,
+        theme.components.ring_radius,
+        theme.components.button_height,
+        theme.components.card_border,
+        theme.components.control_border
     );
     Ok(EXIT_OK)
 }

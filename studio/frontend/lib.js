@@ -23,8 +23,29 @@ function loadPrefs() {
 }
 const savedPrefs = loadPrefs();
 export const SCENE_IDS = ['1', '3', '4', '5', '8'];
-export const SCENE_NAMES = { 1: 'Welcome', 2: 'License', 3: 'Options', 4: 'Progress', 5: 'Finish', 8: 'Failure' };
-export const SCENE_LAYOUTS = ['centered', 'hero-left', 'split', 'compact'];
+export const SCENE_NAMES = {
+  1: 'Welcome', 2: 'License', 3: 'Options', 4: 'Progress', 5: 'Finish', 8: 'Failure',
+  10: 'Customize', 11: 'Drag to install',
+};
+export const SCENE_LAYOUTS = ['centered', 'hero-left', 'split', 'compact', 'rail'];
+// Scene ids in the plan's navigation order for the project's presentation style.
+export function activeSceneIds() {
+  const style = state.data?.manifest?.ui?.style || 'windows';
+  const license = !!state.data?.manifest?.license;
+  if (style === 'drag') return license ? ['11', '2', '4', '5', '8'] : ['11', '4', '5', '8'];
+  if (style === 'pkg') return license ? ['1', '2', '3', '10', '4', '5', '8'] : ['1', '3', '10', '4', '5', '8'];
+  return license ? ['1', '2', '3', '4', '5', '8'] : ['1', '3', '4', '5', '8'];
+}
+export function activeSceneName(id) {
+  const style = state.data?.manifest?.ui?.style || 'windows';
+  if (String(id) === '3' && style === 'pkg') return 'Destination';
+  return SCENE_NAMES[id] || String(id);
+}
+export function ensureActiveScene() {
+  const ids = activeSceneIds();
+  if (!ids.includes(String(state.previewScene))) state.previewScene = ids[0];
+  return ids;
+}
 // Fallback gallery (real data comes from the backend `theme_presets` command,
 // which resolves the built-in presets with the real theme engine).
 export const DEFAULT_PRESETS = [
@@ -34,8 +55,14 @@ export const DEFAULT_PRESETS = [
 ];
 export const PRESETS = DEFAULT_PRESETS.map((p) => p.id);
 export function presetList() {
-  return Array.isArray(state.presets) && state.presets.length ? state.presets : DEFAULT_PRESETS;
+  const builtin = Array.isArray(state.presets) && state.presets.length ? state.presets : DEFAULT_PRESETS;
+  const saved = Array.isArray(state.customPresets) ? state.customPresets : [];
+  return saved.length ? [...builtin, ...saved] : builtin;
 }
+export const DESIGN_COMPOSITIONS = ['auto', 'editorial', 'floating-card', 'band', 'luna-rail', 'aqua-sheet', 'candy-shell'];
+export const DESIGN_MATERIALS = ['auto', 'flat', 'mica', 'paper', 'frosted', 'ink', 'soft-card', 'aqua', 'luna', 'candy', 'chrome', 'cyber', 'sticker'];
+export const DESIGN_TYPE_VOICES = ['system-ui', 'editorial-serif', 'mono', 'condensed', 'humanist'];
+export const DESIGN_COLLECTIONS = ['All', 'Classic', 'Native', 'Print', 'Nordic', 'Studio dark', 'Character', 'Y2K', 'Mine'];
 export const DEFAULT_RECIPES = [
   { id: 'standard', title: 'Standard app', hint: 'A classic per-user install with a Start menu shortcut.', scope: 'per-user', preset: 'neutral', startMenuShortcut: true, desktopShortcut: false },
   { id: 'game', title: 'Game launcher', hint: 'Bold dark style with a desktop shortcut ready to play.', scope: 'per-user', preset: 'aurora', startMenuShortcut: false, desktopShortcut: true },
@@ -90,6 +117,10 @@ export const state = {
   tab: 'project',
   schema: { required_keys: [], scene_ids: SCENE_IDS.map(Number) },
   presets: [],
+  customPresets: [],
+  designCollection: 'All',
+  designBrightness: 'all',
+  designShowAll: false,
   recipes: [],
   defaults: {},
   summary: null,
@@ -288,7 +319,7 @@ export function defaultLocaleId() {
   return keys.includes('en-US') ? 'en-US' : (keys[0] || '');
 }
 
-export function openModal({ title, text, buttons = [] }) {
+export function openModal({ title, text, buttons = [], input = null }) {
   closeModal();
   const root = $('#modal-root');
   if (!root) return;
@@ -296,9 +327,13 @@ export function openModal({ title, text, buttons = [] }) {
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
       <h2 id="modalTitle">${esc(title)}</h2>
       <p>${esc(text)}</p>
+      ${input ? `<label class="field"><span class="label">${esc(input.label || 'Name')}</span>
+        <input type="text" id="modalInput" class="mono" value="${esc(input.value || '')}" placeholder="${esc(input.placeholder || '')}" spellcheck="false" autocomplete="off"></label>` : ''}
       <div class="modal-actions"></div>
     </div>
   </div>`;
+  const modalInput = root.querySelector('#modalInput');
+  if (modalInput) modalInput.focus();
   const actions = root.querySelector('.modal-actions');
   const backdrop = root.querySelector('[data-modal-backdrop]');
   let cancel = () => closeModal();
@@ -310,7 +345,7 @@ export function openModal({ title, text, buttons = [] }) {
     if (b.cancel) cancel = () => closeModal();
     btn.addEventListener('click', () => {
       if (!b.onClick) { closeModal(); return; }
-      const result = b.onClick();
+      const result = b.onClick(modalInput ? modalInput.value : undefined);
       if (result && typeof result.then === 'function') {
         btn.disabled = true;
         result.then((keep) => {
@@ -616,6 +651,7 @@ export async function runPreview() {
   }
   const token = ++previewToken;
   const seqAtStart = editSeq;
+  ensureActiveScene();
   const screen = Number(state.previewScene);
   const dpi = Number(state.previewDpi) || 96;
   state.previewLoading = true;
@@ -641,14 +677,14 @@ export async function runPreview() {
 export function updatePreviewDom() {
   const box = $('#previewBox');
   if (!box) return;
-  const sceneName = SCENE_NAMES[state.previewScene] || state.previewScene;
+  const sceneName = activeSceneName(state.previewScene);
   const friendly = isFriendly();
   if (state.previewLoading) {
     box.innerHTML = `<div class="preview-empty"><div class="spinner" aria-hidden="true"></div><div>${friendly ? 'Rendering' : 'Capturing scene'} ${esc(state.previewScene)} - ${esc(sceneName)} at ${esc(state.previewDpi)} DPI ${friendly ? 'with the real installer.' : 'with the real runtime.'}</div></div>`;
   } else if (state.previewError) {
     box.innerHTML = `<div class="preview-empty preview-error-panel" role="alert"><div class="t-title">Preview unavailable</div><div class="preview-error">${esc(state.previewError)}</div><button type="button" class="btn tiny" data-action="preview-refresh">Try again</button></div>`;
   } else if (state.preview) {
-    box.innerHTML = `<img class="preview-frame" alt="Runtime preview of ${esc(SCENE_NAMES[state.preview.screen] || state.preview.screen)} at ${esc(state.preview.dpi || state.previewDpi)} DPI" src="${state.preview.url}">`;
+    box.innerHTML = `<img class="preview-frame" alt="Runtime preview of ${esc(activeSceneName(state.preview.screen))} at ${esc(state.preview.dpi || state.previewDpi)} DPI" src="${state.preview.url}">`;
   } else {
     box.innerHTML = `<div class="preview-empty"><div>${friendly ? 'Your preview will appear here.' : 'No preview yet.'}</div><div class="faint">${friendly ? 'Pick a screen below and edit the theme - it updates automatically.' : 'Select a scene and refresh, or edit the theme to capture it.'}</div></div>`;
   }
@@ -657,7 +693,7 @@ export function updatePreviewDom() {
     const stale = state.previewStale && state.preview && !state.previewLoading ? (friendly ? ' - updating when you pause' : ' - capture is stale') : '';
     const dpi = state.preview?.dpi || state.previewDpi;
     meta.textContent = state.preview
-      ? `Scene ${state.preview.screen} - ${SCENE_NAMES[state.preview.screen] || ''} - ${dpi} DPI${friendly ? ' - real installer preview' : ' - real stub capture'}${stale}`
+      ? `Scene ${state.preview.screen} - ${activeSceneName(state.preview.screen)} - ${dpi} DPI${friendly ? ' - real installer preview' : ' - real stub capture'}${stale}`
       : (friendly ? 'Rendered by the real installer engine, not a mockup.' : 'Preview is rendered by the real native stub, not a mock.');
   }
 }

@@ -132,8 +132,11 @@ validators before any disk write, and previews by running the real stub with
 `--snapshot <file.bmp>` (offscreen Direct2D DC render target, no window created
 or shown; optional `--snapshot-dpi` selected by the frontend at
 96/120/144/192), then decoding the BMP in Rust, cropping the 34-DIP self-drawn
-caption and encoding a PNG. `contact_sheet`/`save_contact_sheet` render all
-five scenes into one PNG; `write_project` rejects saves when the on-disk TOML
+caption and encoding a PNG (using the compiled theme width, so drag's
+640x480 default crops correctly). `contact_sheet`/`save_contact_sheet` render
+every scene in the compiled plan's order (windows/pkg/drag, plus license) into
+one PNG; Basics switches `[ui] style`, `[ui] drag_window` and
+`[[components]]`; `write_project` rejects saves when the on-disk TOML
 fingerprint (`disk_hash`) changed outside Studio unless the frontend clears it
 for **Overwrite files**. Every child process is spawned with
 `CREATE_NO_WINDOW`; no PowerShell or capture helper is used. `studio/README.md`
@@ -231,6 +234,27 @@ engine\build-win\Release\xwi_rt.exe --selftest specs\golden
 - Built-in scene IDs: `1` welcome, `2` license (only when `[license]` is set),
   `3` options, `4` progress, `5` finish, `8` failure. `7` is the runtime-built
   uninstall scene. `--screen <id>` previews a scene.
+- macOS-feel presentation styles (`[ui] style`, meta tag 16): `pkg` restyles
+  scenes 1-4 with layout `4` (rail: left step rail + content), turns Options
+  into the Destination page, and inserts scene `10` customize (component
+  toggles derived from WRITE_FILE ops); `drag` replaces Welcome+Options with
+  scene `11` (DMG poster canvas: full-bleed hero art or the accent
+  spotlight, large title, app icon left, folder with alias badge right,
+  curved artwork arrow, labels beneath, no wizard furniture or footer
+  buttons; dropping the dragged icon
+  on the folder — or clicking/activating it — installs, close/Esc cancels;
+  live drag is pointer-only, unverified captively). Drag windows default to
+  640x480 (preset-default 900x560 only) unless the theme sets
+  `[layout] window` or `[ui] drag_window = [w, h]` overrides; the drag icon
+  scales with theme `type.logo` (30pt = 128 DIP, clamped 72..180) or `[drag] icon_size`.
+  The chase is a stiff sub-stepped spring clamped below the caption;
+  magnetism/pulse/lift/tilt and arrow style come from `[drag]` tokens
+  (tag 40, Studio exposes them all). `[[components]]` files carry WRITE_FILE tags 4/5
+  (option_id + label, flag bit 2 = default on); off components are skipped
+  unjournaled in install and repair, and silent installs honor `default_on`.
+  Scene order in the plan is the runtime's navigation order. Studio's wizard
+  has a style picker (backend validates `ui_style`; scaffold writes it only
+  when non-windows) with style-aware live-preview scenes.
 - `xwi verify` checks the PE, resources, plan, archive index, every block
   hash/size, and every slice file next to the exe (in sliced mode). It does
   **not** check Authenticode signatures — use
@@ -239,10 +263,27 @@ engine\build-win\Release\xwi_rt.exe --selftest specs\golden
 Runtime flags: `/S` silent, `/D=<dir>` install dir (last, unquoted),
 `/LOG=<path>`, `/ALLUSERS`, `/CURRENTUSER`, `/NOLAUNCH`, `/NORESTART`;
 internal/preview: `--plan <file> --root <dir>` (dev preview), `--root <dir>`
-(sandbox), `--uninstall`, `--no-shell` (skips optional shell integration
-only; uninstaller self-delete still runs), `--screen <id>`,
+(sandbox), `--uninstall`, `--repair` (verify journaled files against the
+archive and restore missing/corrupt ones; setup only — the uninstaller's
+`--repair` opens the maintenance scene and delegates to a nearby Setup,
+silent uninstaller `--repair /S` exits 3), `--no-shell` (skips optional
+shell integration only; uninstaller self-delete still runs), `--screen <id>`,
 `--snapshot <file.bmp>` (render one offscreen frame at 96 DPI, no window,
 then exit), `--selftest <dir>`.
+
+**Design system & pacing:** 43 curated presets live in `theme.rs`
+(`PRESET_NAMES` + `CURATED_PRESETS`); the 30 newer directions are standalone
+TOML files in `crates/xwi-format/src/presets/` (one file + one id adds a
+direction, all contrast-validated), including the `Y2K` collection (`aqua`,
+`luna`, `bondi`, `chrome-y2k`, `cyber-y2k`, `millennium`) built on Aqua
+pinstripe/sampled Safari ramps, XP Luna gradient rail, Bondi candy halo,
+brushed chrome, cyber grid/scanlines and holographic sticker materials.
+`[design]` (theme tag 41)
+carries orthogonal `composition` / `material` / `type_voice` axes plus
+`min_install_ms` (default 1400) and `min_stage_ms` (default 300) readable
+install pacing — cancellable pre-commit waits in `install.cpp`, skipped by
+`/S`. Studio's Appearance tab mixes axes, filters collections, saves custom
+presets in `%APPDATA%\xwi\presets\`, and offers a taste-constrained randomizer.
 
 ## When you change something
 
@@ -355,15 +396,37 @@ desktop):
   specs\golden\sample\xwi.toml` PASS for `per-user`, `reliability`,
   `parity-lite` and `license` with no leftover sandbox key; `xwi_rt.exe
   --selftest specs\golden` PASS (`expected.plan`, 9 ops, 5 scenes); fresh
-  sample `xwi build --no-sign` + `xwi verify` PASS (stub 741,888, blocks at
-  748544); `stubs/stub-x64.exe` = **741,888 bytes** (inbox DLLs only, no VC
-  runtime imports; rebuilt for v1.3 license + A2/A3/A6/B1 polish). Studio backend tests green (14
+  sample `xwi build --no-sign` + `xwi verify` PASS (stub 781,824);
+  `stubs/stub-x64.exe` = **795,648 bytes** (inbox DLLs only, no VC
+  runtime imports; rebuilt for v1.3 license + A2/A3/A6/B1 polish + repair
+  + mac pkg/drag styles).
+  Studio backend tests green (14
   tests, including gallery resolution, recipes, logo data URL and save
-  conflict); frontend JS syntax-checked. Visual regression PASS for all 25
-  committed baselines in `specs/visual/baselines/` (`scripts/
-  visual-regression.ps1`, also wired as a CI workflow). Parser hardening tests
-  (random/truncated inputs, unsafe paths, `Restore` round trip) and libFuzzer
-  targets under `crates/xwi-format/fuzz/` are in place.
+  conflict); frontend JS syntax-checked. Visual regression PASS for all 106
+  committed baselines in `specs/visual/baselines/` (all 13 presets ×
+  welcome/options/progress/finish/failure/maintenance, plus neutral extras,
+  uninstaller scenes, neutral pkg/drag style scenes, and six curated
+  design directions;
+  `scripts/visual-regression.ps1`, also wired as a CI workflow). Parser hardening tests (random/truncated inputs, unsafe
+  paths, `Restore` round trip) and libFuzzer targets under
+  `crates/xwi-format/fuzz/` (plan, index, dat, pe) are in place.
+  **Repair (2026-12-24):** `setup --repair` (silent or maintenance scene 6)
+  verifies journaled files by BLAKE3 and re-extracts missing/corrupt ones,
+  recreates missing shortcuts, and drops repair-time backups before commit;
+  ARP now writes `ModifyPath` instead of `NoModify`/`NoRepair`; `xwi test`
+  damages two files per case and asserts silent repair restores them.
+  `xwi verify` now streams block/slice hashing without whole-file buffers,
+  and `xwi doctor` warns/fails on signing-certificate expiry (<45 days /
+  expired) for thumbprint profiles.
+  **macOS-feel styles (2026-12-24):** `[ui] style = "pkg"` (rail layout,
+  destination + customize scenes, `[[components]]` toggles) and `"drag"`
+  (drag-the-icon scene 11, Install fallback) compile to meta tag 16 and
+  scene order; `xwi test mac-modes` passes (pkg `default_on = false`
+  component skipped silently, drag silent install/uninstall clean, scenes
+  10/11 a11y probes); Studio wizard style picker + style-aware previews;
+  `expected.plan` regenerated for the 14 new required keys (index/blocks/
+  footer unchanged). Live pointer drag and the Studio wizard were not
+  exercised captively (snapshot/a11y/silent paths are).
 - **v1.1 Showcase (2026-12-21):** theme gallery, recipes, live wizard preview,
   logo accent matching. CDP E2E against the release Studio exe passed 17/17:
   four recipe cards; `game` recipe prefills `per-user`, Start menu off, desktop
@@ -466,7 +529,7 @@ desktop):
   tags 31-35 for variants, type sizes, layout flags and component geometry,
   plus optional tags 36-39 for motion extras and branding images/opacity
   (emitted only when non-default/non-empty, so themes without them keep the
-  exact v2 byte layout). `unins000.dat` v2 accepts override tags `1..=39`.
+  exact v2 byte layout; tag 40 carries the optional `[drag]` feel). `unins000.dat` v2 accepts override tags `1..=40`.
   `type.family` is now a string. Writer-side `PRESET_NAMES` in
   `crates/xwi-format/src/theme.rs` has 13 presets: `neutral`, `paper`, `mint`,
   `ocean`, `blossom`, `sunset` (light base, `[dark]` variant), `quiet-dark`,
@@ -527,11 +590,15 @@ desktop):
     Explorer double-click behavior of a registered file association were not
     visually/captively exercised (format, journal and rejection paths are
     gated by `xwi test parity-lite`).
-  - v1.1 visual gaps (see the v1.1 bullet above): the 10 new presets are not in
-    the 24 committed visual baselines (only `neutral`, `quiet-dark`, `vivid`
-    are); the logo accent matcher's monochrome-logo notice and dark-OS variant
-    switching for the new presets were not captured live (tiny-logo size tag
-    now shows `152 B embedded`, confirmed in the final CDP run).
+  - v1.1 visual gaps (see the v1.1 bullet above): all 13 presets now have
+    committed baselines; the logo accent matcher's monochrome-logo notice
+    was not captured live (tiny-logo size tag now shows `152 B embedded`,
+    confirmed in the final CDP run).
+  - Repair gaps: clicking Repair/Uninstall on the live maintenance scene and
+    the uninstaller's delegate-to-Setup search were not exercised captively
+    (silent repair, scene-6 snapshots for all presets, and a11y-generic
+    buttons are verified); registry/association/environment drift is
+    intentionally not repaired.
   - Self-signed end-to-end build/extract verification is blocked on trusting
     the cert interactively (see above). Signing a file and the untrusted
     failure path were exercised; no test certs or trust keys are left behind.

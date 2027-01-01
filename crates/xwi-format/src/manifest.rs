@@ -22,6 +22,7 @@ pub const MAX_SHORTCUTS: usize = 16;
 pub const MAX_PREREQUISITES: usize = 16;
 pub const MAX_ASSOCIATIONS: usize = 32;
 pub const MAX_ENVIRONMENT: usize = 16;
+pub const MAX_COMPONENTS: usize = 16;
 
 const MIB: u64 = 1024 * 1024;
 const GIB: u64 = 1024 * MIB;
@@ -42,6 +43,9 @@ pub struct Manifest {
     pub signing: SigningSection,
     #[serde(default)]
     pub shortcuts: Vec<ShortcutSection>,
+    /// Optional file groups shown as toggles on the pkg Customize scene.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub components: Vec<ComponentSection>,
     /// Optional Windows build floor checked before anything is installed.
     #[serde(default, skip_serializing_if = "PreflightSection::is_empty")]
     pub preflight: PreflightSection,
@@ -198,7 +202,7 @@ pub struct ElementOverride {
     /// Locale key for elements that display text.
     #[serde(default)]
     pub key: Option<String>,
-    /// Runtime binding: `none`, `progress`, `stage`, `percent`, `failure`, `install_dir`.
+    /// Runtime binding: `none`, `progress`, `stage`, `percent`, `failure`, `install_dir`, `license`.
     #[serde(default)]
     pub bind: Option<String>,
     /// Button action: `next`, `back`, `install`, `cancel`, `close`, `retry`, `browse`.
@@ -289,11 +293,36 @@ fn default_icon_resource_id() -> u16 {
     1
 }
 
+/// Installer presentation style (`[ui] style`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum UiStyleName {
+    /// Classic two-step wizard (default).
+    #[default]
+    Windows,
+    /// macOS Installer.app feel: step rail, destination, customize.
+    Pkg,
+    /// macOS drag-to-install feel: drag the app icon onto the folder.
+    Drag,
+}
+
+fn is_windows_style(style: &UiStyleName) -> bool {
+    *style == UiStyleName::Windows
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UiSection {
     /// Theme TOML file, relative to the manifest.
     pub theme: String,
+    /// Presentation style: `windows` (default), `pkg` or `drag`.
+    #[serde(default, skip_serializing_if = "is_windows_style")]
+    pub style: UiStyleName,
+    /// Drag style only: `[width, height]` DIP window size overriding the
+    /// emitted theme layout (default: 640x480 unless the theme sets
+    /// `[layout] window`). Validated 640x480..=4096x4096.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drag_window: Vec<u16>,
     /// Locale id that must exist among the locale files.
     pub default_locale: String,
     /// Directory containing `<locale>.toml` files.
@@ -358,6 +387,23 @@ pub struct ShortcutSection {
     #[serde(default, skip_serializing_if = "is_false")]
     pub optional: bool,
     /// Initial state of an optional shortcut toggle (default `true`).
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub default_on: bool,
+}
+
+/// One optional file group (`[[components]]`). Its files install only when
+/// the component toggle is on (pkg Customize scene; `default_on` in silent
+/// and drag installs).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ComponentSection {
+    /// Stable component id, 1..=64 chars of `[a-zA-Z0-9._-]`.
+    pub id: String,
+    /// Toggle label shown to the user, 1..=64 printable characters.
+    pub name: String,
+    /// Payload-relative file paths belonging to this component.
+    pub files: Vec<String>,
+    /// Initial state of the toggle (default `true`).
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub default_on: bool,
 }
@@ -698,6 +744,22 @@ impl Manifest {
         if self.ui.locales.trim().is_empty() {
             push("ui.locales", "must name a locales directory".into());
         }
+        if !self.ui.drag_window.is_empty() {
+            if self.ui.style != UiStyleName::Drag {
+                push(
+                    "ui.drag_window",
+                    "`drag_window` is only valid with `ui.style = \"drag\"`".into(),
+                );
+            } else if !(self.ui.drag_window.len() == 2
+                && (640..=4096).contains(&self.ui.drag_window[0])
+                && (480..=4096).contains(&self.ui.drag_window[1]))
+            {
+                push(
+                    "ui.drag_window",
+                    "`drag_window` must be `[width, height]` with width 640..=4096 and height 480..=4096 DIP".into(),
+                );
+            }
+        }
 
         // [archive]
         match parse_slice_size(&self.archive.slice_size) {
@@ -718,6 +780,68 @@ impl Manifest {
                     "signing.profile",
                     "must not be empty (omit the key instead)".into(),
                 );
+            }
+        }
+
+        // [[components]]
+        if self.components.len() > MAX_COMPONENTS {
+            push(
+                "components",
+                format!(
+                    "{} components given; at most {MAX_COMPONENTS} are allowed",
+                    self.components.len()
+                ),
+            );
+        }
+        {
+            let mut ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+            let mut owners: std::collections::HashMap<String, String> =
+                std::collections::HashMap::new();
+            for (index, comp) in self.components.iter().enumerate() {
+                let key = |field: &str| format!("components[{index}].{field}");
+                let id_ok = !comp.id.is_empty()
+                    && comp.id.chars().count() <= 64
+                    && comp
+                        .id
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+                if !id_ok {
+                    push(
+                        &key("id"),
+                        "`id` must be 1..=64 characters of `[a-zA-Z0-9._-]`".into(),
+                    );
+                } else if !ids.insert(comp.id.to_ascii_lowercase()) {
+                    push(&key("id"), format!("duplicate component id `{}`", comp.id));
+                }
+                let name_len = comp.name.chars().count();
+                if name_len == 0 || name_len > 64 || !printable(&comp.name) {
+                    push(
+                        &key("name"),
+                        "`name` must be 1..=64 printable characters".into(),
+                    );
+                }
+                if comp.files.is_empty() || comp.files.len() > 4096 {
+                    push(&key("files"), "must list 1..=4096 payload files".into());
+                }
+                for f in &comp.files {
+                    match normalize_relative(f) {
+                        None => push(
+                            &key("files"),
+                            format!("`{f}` must be a relative path inside the payload"),
+                        ),
+                        Some(norm) => {
+                            // Match paths.rs collision_key: Windows names are
+                            // case-insensitive over Unicode, not just ASCII.
+                            let k = crate::paths::collision_key(&norm);
+                            if let Some(prev) = owners.insert(k, comp.id.clone()) {
+                                push(
+                                    &key("files"),
+                                    format!("`{norm}` is already listed in component `{prev}`"),
+                                );
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -972,31 +1096,42 @@ impl Manifest {
             let key = format!("scenes.{id_text}");
             match id_text.parse::<u16>() {
                 Ok(id) if id_text.as_str() == id.to_string() => {
-                    if !matches!(id, 1 | 3 | 4 | 5 | 8) && !(id == 2 && !license.is_empty()) {
+                    let known = matches!(id, 4 | 5 | 8)
+                        || (matches!(id, 1 | 3) && self.ui.style != UiStyleName::Drag)
+                        || (id == 2 && !license.is_empty())
+                        || (id == 10 && self.ui.style == UiStyleName::Pkg)
+                        || (id == 11 && self.ui.style == UiStyleName::Drag);
+                    if !known {
                         push(
                             &key,
                             if id == 2 {
                                 "scene 2 requires [license]".into()
+                            } else if id == 10 {
+                                "scene 10 (customize) requires `[ui] style = \"pkg\"`".into()
+                            } else if id == 11 {
+                                "scene 11 (drag) requires `[ui] style = \"drag\"`".into()
+                            } else if matches!(id, 1 | 3) {
+                                "scenes 1 and 3 do not exist in drag style".into()
                             } else {
-                                "unknown scene id; built-in ids are 1, 3, 4, 5 and 8 (2 with [license])".into()
+                                "unknown scene id; built-in ids are 1, 3, 4, 5 and 8 (2 with [license], 10 with pkg style, 11 with drag style)".into()
                             },
                         );
                     }
                 }
                 _ => push(
                     &key,
-                    "scene id must be one of 1, 3, 4, 5, 8 written as a plain decimal number (2 with [license])"
+                    "scene id must be a plain decimal number (built-in ids are 1, 3, 4, 5 and 8; 2 with [license], 10 with pkg style, 11 with drag style)"
                         .into(),
                 ),
             }
             if let Some(layout) = &scene.layout {
                 if !matches!(
                     layout.as_str(),
-                    "centered" | "hero-left" | "split" | "compact"
+                    "centered" | "hero-left" | "split" | "compact" | "rail"
                 ) {
                     push(
                         &format!("{key}.layout"),
-                        format!("`{layout}` is not `centered`, `hero-left`, `split` or `compact`"),
+                        format!("`{layout}` is not `centered`, `hero-left`, `split`, `compact` or `rail`"),
                     );
                 }
             }
@@ -1028,22 +1163,52 @@ impl Manifest {
                         }
                     }
                     None => {
-                        if matches!(el.kind.as_str(), "button" | "checkbox") {
+                        if matches!(el.kind.as_str(), "button" | "checkbox" | "link") {
                             push(
                                 &format!("{ek}.key"),
                                 format!("a `{}` element requires a locale key", el.kind),
                             );
+                        } else if el.kind == "text"
+                            && !matches!(el.bind.as_deref(), Some(b) if b != "none")
+                        {
+                            push(
+                                &format!("{ek}.key"),
+                                "a `text` element requires a locale key or a binding".into(),
+                            );
                         }
                     }
+                }
+                if el.kind == "progress"
+                    && !matches!(el.bind.as_deref(), Some(b) if b != "none")
+                {
+                    push(
+                        &format!("{ek}.bind"),
+                        "a `progress` element requires a binding".into(),
+                    );
                 }
                 if let Some(bind) = &el.bind {
                     if !matches!(
                         bind.as_str(),
-                        "none" | "progress" | "stage" | "percent" | "failure" | "install_dir"
+                        "none"
+                            | "progress"
+                            | "stage"
+                            | "percent"
+                            | "failure"
+                            | "install_dir"
+                            | "license"
                     ) {
                         push(
                             &format!("{ek}.bind"),
                             format!("`{bind}` is not a known binding"),
+                        );
+                    } else if bind.as_str() != "none"
+                        && !matches!(el.kind.as_str(), "text" | "progress")
+                    {
+                        push(
+                            &format!("{ek}.bind"),
+                            format!(
+                                "`{bind}` binding is only valid on `text` or `progress` elements"
+                            ),
                         );
                     }
                 }
@@ -1056,6 +1221,11 @@ impl Manifest {
                             &format!("{ek}.action"),
                             format!("`{action}` is not a known action"),
                         );
+                    } else if el.kind != "button" {
+                        push(
+                            &format!("{ek}.action"),
+                            "`action` is only valid on a `button` element".into(),
+                        );
                     }
                 }
                 if let Some(style) = &el.style {
@@ -1063,6 +1233,11 @@ impl Manifest {
                         push(
                             &format!("{ek}.style"),
                             format!("`{style}` is not `default`, `eyebrow` or `detail`"),
+                        );
+                    } else if el.kind != "text" {
+                        push(
+                            &format!("{ek}.style"),
+                            "`style` is only valid on a `text` element".into(),
                         );
                     }
                 }

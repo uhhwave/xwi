@@ -34,6 +34,8 @@ output_name = "AcmeStudio-Setup"  # optional, default: name without spaces
 theme = "theme.toml"          # required
 default_locale = "en-US"      # required
 locales = "locales"           # optional directory, default "locales"
+style = "windows"             # optional: "windows" (default) | "pkg" | "drag"
+drag_window = [640, 480]      # optional, drag style only: [width, height] DIP, 640x480..4096x4096; absent = 640x480 default
 
 [archive]
 mode = "auto"                 # "auto" | "single" | "sliced"
@@ -181,9 +183,11 @@ an archive index without any other user input:
      0 = append PATH).
    - `RUN_ON_FINISH` for `[run_after]` when `command` is set.
    ARP/uninstall registration is runtime behavior (see `plan-format.md`).
-3. **Scenes**: the built-in v1 scenes below, using the string keys listed.
+3. **Scenes**: the built-in scenes below, using the string keys listed.
    Scene 2 (license) is included only when `[license]` is configured; its
-   `text` element carries bind `license`. The uninstall scene (7) lives in the
+   `text` element carries bind `license`. The maintenance scene (6) is
+   runtime-built for `--repair` (setup and uninstaller) and never written
+   into a plan. The uninstall scene (7) lives in the
    engine, not in the plan.
 4. **Theme**: resolved color tokens and numbers from the theme file.
 5. **Locales**: every locale file compiled; default locale first; string IDs
@@ -204,6 +208,28 @@ an archive index without any other user input:
 | 4 progress | split | TEXT `progress.title`; PROGRESS bind `progress`; TEXT bind `stage`; TEXT bind `percent` |
 | 5 finish | centered | TEXT `finish.title`; TEXT `finish.body`; CHECKBOX `finish.launch`; BUTTON `finish.close` action close |
 | 8 failure | centered | TEXT `failure.title`; TEXT bind `failure`; TEXT `failure.body`; BUTTON `failure.retry` action retry; BUTTON `failure.close` action close |
+| 10 customize (pkg style only) | rail | TEXT `pkg.install_type` (style `eyebrow`); TEXT `pkg.customize.title`; TEXT `pkg.customize.body`; component toggles derived from WRITE_FILE ops; BUTTON `options.back` action back; BUTTON `options.cancel` action cancel; BUTTON `options.install` action install |
+| 11 drag (drag style only) | centered | runtime-drawn DMG canvas (elements are fallback data; the page suppresses wizard furniture and footer buttons): app icon left, folder glyph right, labels beneath, path under the folder label, `drag.body` instruction line. Dropping the dragged icon on the folder — or clicking/activating the folder — installs; close/Esc cancels |
+
+Presentation styles (`[ui] style`): `windows` is the classic two-step flow
+above. `pkg` restyles scenes 1-4 with the `rail` layout (left step rail:
+Introduction, License, Destination, Installation Type, Install, Summary),
+turns Options into the Destination page (Continue, not Install), and inserts
+scene 10 before Progress. `drag` replaces Welcome+Options with scene 11:
+drag the app icon onto the folder to install into the default folder (the
+window is a branded poster in the `.dmg` convention: full-bleed
+`[branding]` hero art — or the theme accent spotlight when no hero is set —
+a large product title, two large icons symmetric about the centre with
+labels underneath, one curved arrow drawn as artwork, and the Finder
+alias badge on the folder). Drag windows are DMG-sized by default: the
+preset-default 900x560 theme window becomes 640x480 (the runtime minimum),
+unless the theme sets `[layout] window` explicitly or `[ui] drag_window`
+overrides it; the app icon scales with the theme logo type size.
+`[[components]]` files follow `default_on`. Silent
+installs (`/S`) behave identically under every style. A `default_on = false`
+component requires `pkg` style (the Customize scene is the only toggle UI);
+other styles reject it at compile time. Scenes 1 and 3 overrides are rejected
+in `drag` style, and `drag_window` is rejected outside `drag` style.
 
 Button actions (element prop 6, u16): 0 none, 1 next, 2 back, 3 install,
 4 cancel, 5 close, 6 retry, 7 browse. `bind` values are listed in `plan-format.md`.
@@ -246,18 +272,23 @@ present must be one of the required locale keys below. `action` is `next`,
 `default`, `eyebrow` (small step label above the title) or `detail` (supporting
 list below the body).
 
-Overrides are validated during manifest validation (exit `2`), and every
-problem names the full TOML path, e.g.
+Overrides are validated during manifest validation (exit `2`): scene ids
+must be plain decimal built-in ids, text/button/checkbox/link/progress
+elements must carry the key or binding they render from, `action` only on
+buttons, bindings only on text/progress elements, and `style` only on text.
+Every problem names the full TOML path, e.g.
 `xwi.toml: scenes.1.elements[2].action: ...`:
 
 - scene id is one of `1`, `3`, `4`, `5`, `8` written as a plain decimal
   number (`"01"`, `"license"` are rejected); `2` is accepted only when
-  `[license]` is configured;
-- `layout` must be `centered`, `hero-left`, `split` or `compact`;
+  `[license]` is configured, `10` only in pkg style, `11` only in drag style;
+- `layout` must be `centered`, `hero-left`, `split`, `compact` or `rail`;
 - `kind`, `action`, `bind`, `style` and `key` must be in the sets above, and a
   `button` or `checkbox` without `key` is rejected;
 - `layout` and non-empty `elements` replace the built-in value; an omitted
   `elements` list keeps the built-in elements.
+- an override for a scene the active `[ui] style` does not emit (1/3 in drag
+  style, 10 outside pkg, 11 outside drag) is a build error;
 
 The built-in flow is deliberately staged: the welcome button is **Continue**
 (`next`) and only moves to options; **Install now** on the options page is the
@@ -276,6 +307,29 @@ progress.stage.finishing    progress.stage.rolling_back    progress.percent
 finish.title         finish.body          finish.launch        finish.close
 failure.title        failure.body         failure.retry        failure.close
 scope.per_user       scope.machine        common.version       progress.cancel_hint
+pkg.introduction     pkg.license          pkg.destination      pkg.install_type
+pkg.install          pkg.summary          pkg.destination.title  pkg.destination.body
+pkg.customize.title  pkg.customize.body
+drag.title           drag.body            drag.hint            drag.install
+```
+
+### Components
+
+`[[components]]` (0..16 entries) groups payload files behind toggles on the
+pkg Customize scene. `id` is 1..=64 chars of `[a-zA-Z0-9._-]` (unique),
+`name` is the 1..=64 character toggle label, `files` lists payload-relative
+paths (each file in at most one component; every file must exist in the
+payload — the synthetic `unins000.exe` cannot be listed), and `default_on`
+(default `true`) is the initial toggle state, honored by silent installs.
+`default_on = false` requires `[ui] style = "pkg"` so the user has a way to
+opt in. Files in a component that is off are skipped and not journaled, so
+uninstall and repair only ever touch what was installed.
+
+```toml
+[[components]]
+id = "extras"
+name = "Extras & docs"
+files = ["docs/readme.txt", "docs/deep/notes.txt"]
 ```
 
 `{name}`, `{version}`, `{publisher}` and `{dir}` expand to the app's metadata
@@ -401,6 +455,26 @@ logo = "assets/logo.png"    # PNG/JPEG/BMP/GIF, <= 1 MiB
 hero = "assets/hero.jpg"    # PNG/JPEG/BMP/GIF, <= 4 MiB
 hero_opacity = 0.35         # 0..=1
 
+[drag]                      # optional drag-install feel (drag style only)
+icon_size = 0               # DIP; 0 follows type.logo, else 48..=320
+follow_stiffness = 1200.0   # 1..=4000 pointer-chase spring
+follow_damping = 64.0       # 0..=400 (~64 = smooth, tight follow)
+lift_scale = 0.07           # 0..=0.5 extra scale while held
+tilt_degrees = 3.0          # 0..=30 lean from sideways motion (default 3)
+magnet_radius = 0.62        # 0..=2 x folder width; 0 disables magnetism
+magnet_strength = 0.55      # 0..=1 pull at the folder centre
+pulse_amount = 0.06         # 0..=0.5 folder breathing while magnetised
+motion_amount = 1.0         # 0..=3 master idle-motion multiplier (0 = calm)
+arrow_style = "flow"        # "curved" | "straight" | "flow" | "none"
+show_title = true
+
+[design]                    # optional design-system axes and readable pacing
+composition = "auto"        # "auto" | "editorial" | "floating-card" | "band" | "luna-rail" | "aqua-sheet" | "candy-shell"
+material = "auto"           # "auto" | "flat" | "mica" | "paper" | "frosted" | "ink" | "soft-card" | "aqua" | "luna" | "candy" | "chrome" | "cyber" | "sticker"
+type_voice = "system-ui"    # "system-ui" | "editorial-serif" | "mono" | "condensed" | "humanist"
+min_install_ms = 1400       # 0..=10000 ms minimum visible install time (0 disables)
+min_stage_ms = 300          # 0..=10000 ms minimum visible time per progress stage
+
 [chrome]
 backdrop = "mica"           # "solid" | "gradient" | "mica" | "acrylic"
 corner = "round"            # "square" | "round"
@@ -451,6 +525,37 @@ key and rule. At runtime the hero is cover-fitted with the opacity (skipped in
 high contrast) and the logo aspect-fits into the brand slot; decode failure
 logs and falls back to the vector mark. Studio's Import buttons copy picked
 images into `<theme dir>/assets/`.
+
+Presets: 43 curated design directions ship as TOML data — the original 13
+(`neutral`, `quiet-dark`, `vivid`, `paper`, `mint`, `ocean`, `blossom`,
+`sunset`, `midnight`, `forest`, `ember`, `graphite`, `aurora`) plus 30
+single-palette directions across six collections (`Native`, `Print`,
+`Nordic`, `Studio dark`, `Character`, `Y2K`) in `crates/xwi-format/src/presets/`.
+Every direction differs on at least three axes (composition, material, type
+voice, palette/rhythm) and resolves with WCAG AA contrast. Adding a direction
+means adding one TOML file and its id to `theme::PRESET_NAMES`.
+
+Design axes: `[design]` sets orthogonal composition, material and type voice
+(tags 41) that apply across scenes. `type_voice` selects an inbox Windows font
+family for all text roles unless `type.family` is set explicitly. `material`
+overrides the DWM backdrop and surface treatment (paper hairline, frosted
+specular, ink frame, soft-card shadow, Aqua pinstripe/gel, Luna blue gradient
+task pane, Bondi candy halo, brushed chrome, cyber grid/scanlines, holographic
+sticker). The `Y2K` collection anchors six directions in real 1999-2002 design
+language: `aqua` (Mac OS X 10.1), `luna` (Windows XP), `bondi` (iMac G3),
+`chrome-y2k` (brushed metal), `cyber-y2k` (LCD cyber readout) and `millennium`
+(holographic sticker). `min_install_ms` (default 1400) and
+`min_stage_ms` (default 300) pace interactive installs so short payloads stay
+readable; waits occur before commit and poll cancellation every 20 ms, and
+`/S` silent installs never wait. Studio lets you mix axes freely and save
+your own presets in `%APPDATA%\xwi\presets\`.
+
+Drag feel: `[drag]` tunes the drag-install scene only (see the theme example
+above for field ranges; every field is optional and defaults to the built-in
+feel). It compiles to theme tag 40 and is omitted from the plan when all
+fields equal their defaults. Studio exposes every field in Appearance
+(Drag feel), and the wizard's drag controls seed `icon_size`,
+`motion_amount`, `arrow_style` and `show_title` for new projects.
 
 ## Locale TOML
 

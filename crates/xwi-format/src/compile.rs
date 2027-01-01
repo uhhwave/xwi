@@ -14,15 +14,13 @@ use crate::index::{ATTR_HIDDEN, ATTR_READONLY, ATTR_SYSTEM};
 use crate::locale::{check_same_key_sets, load_locale};
 use crate::manifest::{
     ArchiveModeName, ElementOverride, EnvScopeName, LocationName, Manifest, ScopeName,
-    normalize_relative,
-    parse_manifest, parse_slice_size,
+    UiStyleName, normalize_relative, parse_manifest, parse_slice_size,
 };
 use crate::paths::{collision_key, validate_index_path};
 use crate::plan::{
     Element, EnvScope, Meta, Op, OpKind, Plan, Scene, Scope, ShortcutLocation, SliceInfo, action, bind,
-    element_kind, keys, layout, op_flags, scene_id, string_id, style,
+    element_kind, keys, layout, op_flags, scene_id, string_id, style, ui_style,
 };
-use crate::theme::load_theme;
 
 /// Name of the signed uninstaller inside the payload archive and the install
 /// directory (`specs/build-and-sign.md`).
@@ -40,6 +38,9 @@ pub struct LoadedProject {
     pub slice_size: u64,
     /// Resolved UTF-8 license document (empty when `[license]` is not set).
     pub license_text: String,
+    /// True when the theme file explicitly sets `[layout] window` (the drag
+    /// style's 640x480 default only replaces the preset 900x560 default).
+    pub theme_window_explicit: bool,
 }
 
 impl LoadedProject {
@@ -143,9 +144,25 @@ pub fn load_project(manifest_path: &Path) -> Result<LoadedProject> {
     let manifest = parse_manifest(&text, &manifest_file)?;
     manifest.validate(&manifest_file, &base_dir)?;
 
-    // Theme
+    // Theme: parse once, remembering whether the author explicitly set
+    // [layout] window (the drag 640x480 default must not override it).
     let theme_path = base_dir.join(&manifest.ui.theme);
-    let theme = load_theme(&theme_path)?;
+    let theme_file = crate::theme::parse_theme(
+        &std::fs::read_to_string(&theme_path).map_err(|e| FormatError::Io {
+            path: theme_path.display().to_string(),
+            message: e.to_string(),
+        })?,
+        &theme_path.display().to_string(),
+    )?;
+    let theme_window_explicit = theme_file
+        .layout
+        .as_ref()
+        .and_then(|l| l.window.as_ref())
+        .is_some();
+    let theme = theme_file.resolve_in(
+        &theme_path.display().to_string(),
+        theme_path.parent().filter(|p| !p.as_os_str().is_empty()),
+    )?;
 
     // Locales
     let locales_dir = base_dir.join(&manifest.ui.locales);
@@ -214,6 +231,7 @@ pub fn load_project(manifest_path: &Path) -> Result<LoadedProject> {
         locales,
         slice_size,
         license_text,
+        theme_window_explicit,
     })
 }
 
@@ -422,6 +440,50 @@ fn element_from_override(spec: &ElementOverride, where_: &str) -> Result<Element
             )));
         }
     };
+    // Placement rules, mirrored from manifest validation for callers that
+    // build a `LoadedProject` without going through `Manifest::validate`
+    // (which rejects the same shapes at exit 2).
+    let has_bind = matches!(spec.bind.as_deref(), Some(b) if b != "none");
+    match kind {
+        element_kind::BUTTON | element_kind::CHECKBOX | element_kind::LINK => {
+            if spec.key.is_none() {
+                return Err(FormatError::Build(format!(
+                    "{where_}: a `{}` element requires a locale key",
+                    spec.kind
+                )));
+            }
+        }
+        element_kind::TEXT => {
+            if spec.key.is_none() && !has_bind {
+                return Err(FormatError::Build(format!(
+                    "{where_}: a `text` element requires a locale key or a binding"
+                )));
+            }
+        }
+        element_kind::PROGRESS => {
+            if !has_bind {
+                return Err(FormatError::Build(format!(
+                    "{where_}: a `progress` element requires a binding"
+                )));
+            }
+        }
+        _ => {}
+    }
+    if has_bind && kind != element_kind::TEXT && kind != element_kind::PROGRESS {
+        return Err(FormatError::Build(format!(
+            "{where_}: a binding is only valid on `text` or `progress` elements"
+        )));
+    }
+    if spec.action.is_some() && kind != element_kind::BUTTON {
+        return Err(FormatError::Build(format!(
+            "{where_}: `action` is only valid on a `button` element"
+        )));
+    }
+    if spec.style.is_some() && kind != element_kind::TEXT {
+        return Err(FormatError::Build(format!(
+            "{where_}: `style` is only valid on a `text` element"
+        )));
+    }
     let mut element = Element::new(kind);
     if let Some(key) = &spec.key {
         if !keys::REQUIRED.contains(&key.as_str()) {
@@ -577,14 +639,92 @@ fn build_scenes(project: &LoadedProject) -> Result<Vec<Scene>> {
         );
     }
 
+    // Presentation style transforms the built-in scene set. Scene order in
+    // the plan is the runtime's navigation order (`next_scene()`), so the
+    // pkg flow is Welcome -> License -> Destination -> Customize -> Progress
+    // and the drag flow is Drag -> License -> Progress.
+    match project.manifest.ui.style {
+        UiStyleName::Windows => {}
+        UiStyleName::Pkg => {
+            for scene in &mut defaults {
+                if matches!(scene.id, scene_id::WELCOME | scene_id::LICENSE | scene_id::OPTIONS | scene_id::PROGRESS) {
+                    scene.layout = layout::RAIL;
+                }
+                if scene.id == scene_id::OPTIONS {
+                    // Destination page: pkg copy, and Continue (not Install)
+                    // because Customize comes next.
+                    // The "Nothing changes until you select Install now"
+                    // detail belongs to the classic Options page; in pkg
+                    // style the commit button is on Customize, not here.
+                    scene.elements.retain(|el| {
+                        el.props.text_id != Some(string_id(keys::OPTIONS_BEFORE_INSTALL))
+                    });
+                    for el in &mut scene.elements {
+                        if el.props.text_id == Some(string_id(keys::OPTIONS_STEP)) {
+                            el.props.text_id = Some(string_id(keys::PKG_DESTINATION));
+                        } else if el.props.text_id == Some(string_id(keys::OPTIONS_TITLE)) {
+                            el.props.text_id = Some(string_id(keys::PKG_DESTINATION_TITLE));
+                        } else if el.props.text_id == Some(string_id(keys::OPTIONS_BODY)) {
+                            el.props.text_id = Some(string_id(keys::PKG_DESTINATION_BODY));
+                        }
+                        if el.props.action == Some(action::INSTALL) {
+                            el.props.action = Some(action::NEXT);
+                            el.props.text_id = Some(string_id(keys::WELCOME_CONTINUE));
+                        }
+                    }
+                }
+            }
+            let customize = Scene {
+                id: scene_id::CUSTOMIZE,
+                layout: layout::RAIL,
+                elements: vec![
+                    styled(keys::PKG_INSTALL_TYPE, style::EYEBROW),
+                    text(keys::PKG_CUSTOMIZE_TITLE),
+                    text(keys::PKG_CUSTOMIZE_BODY),
+                    button(keys::OPTIONS_BACK, action::BACK),
+                    button(keys::OPTIONS_CANCEL, action::CANCEL),
+                    button(keys::OPTIONS_INSTALL, action::INSTALL),
+                ],
+            };
+            let pos = defaults
+                .iter()
+                .position(|s| s.id == scene_id::OPTIONS)
+                .unwrap_or(defaults.len());
+            defaults.insert(pos + 1, customize);
+        }
+        UiStyleName::Drag => {
+            let drag = Scene {
+                id: scene_id::DRAG,
+                layout: layout::CENTERED,
+                elements: vec![
+                    text(keys::DRAG_TITLE),
+                    text(keys::DRAG_BODY),
+                    bound(element_kind::TEXT, bind::INSTALL_DIR)
+                        .with_text_id(string_id(keys::OPTIONS_DIR)),
+                    button(keys::DRAG_INSTALL, action::INSTALL),
+                    button(keys::OPTIONS_CANCEL, action::CANCEL),
+                ],
+            };
+            defaults.retain(|s| s.id != scene_id::WELCOME && s.id != scene_id::OPTIONS);
+            defaults.insert(0, drag);
+        }
+    }
+
+    let mut seen_scenes: std::collections::HashMap<u16, &str> =
+        std::collections::HashMap::new();
     for (id_text, override_) in &project.manifest.scenes {
         let where_ = format!("xwi.toml: scenes.{id_text}");
         let id: u16 = id_text
             .parse()
             .map_err(|_| FormatError::Build(format!("{where_}: scene id must be a number")))?;
+        if let Some(previous) = seen_scenes.insert(id, id_text.as_str()) {
+            return Err(FormatError::Build(format!(
+                "{where_}: duplicate scene id {id} (already defined as scenes.{previous})"
+            )));
+        }
         let scene = defaults.iter_mut().find(|s| s.id == id).ok_or_else(|| {
             FormatError::Build(format!(
-                "{where_}: unknown scene id; built-in ids are 1, 3, 4, 5 and 8 (2 with [license])"
+                "{where_}: unknown scene id for this ui style; built-in ids are 1, 3, 4, 5 and 8 (2 with [license], 10 in pkg style, 11 in drag style)"
             ))
         })?;
         if let Some(layout_name) = &override_.layout {
@@ -593,6 +733,7 @@ fn build_scenes(project: &LoadedProject) -> Result<Vec<Scene>> {
                 "hero-left" => layout::HERO_LEFT,
                 "split" => layout::SPLIT,
                 "compact" => layout::COMPACT,
+                "rail" => layout::RAIL,
                 other => {
                     return Err(FormatError::Build(format!(
                         "{where_}: unknown layout `{other}`"
@@ -708,13 +849,84 @@ pub fn compile(
             attrs: 0,
         }));
     }
+    // [[components]]: map normalized payload paths to (option_id, default_on, label).
+    // Every listed file must exist in the payload (the synthetic uninstaller
+    // entry is not authorable as a component).
+    let mut component_of: std::collections::HashMap<String, (u32, bool, String)> =
+        std::collections::HashMap::new();
+    // Components are interactive only in pkg style (the Customize scene is
+    // the sole toggle UI). In windows/drag style default_off components can
+    // never be opted into, so reject them at compile time instead of silently
+    // dropping their files.
+    let components_interactive = manifest.ui.style == UiStyleName::Pkg;
+    let mut used_option_ids: std::collections::HashMap<u32, String> =
+        std::collections::HashMap::new();
+    for comp in &manifest.components {
+        if !components_interactive && !comp.default_on {
+            return Err(FormatError::Build(format!(
+                "components[{}]: `default_on = false` requires `[ui] style = \"pkg\"` (no toggle UI exists in other styles)",
+                comp.id
+            )));
+        }
+        let option_id = string_id(&format!("component.option.{}", comp.id));
+        if option_id == 0 {
+            return Err(FormatError::Build(format!(
+                "components[{}]: reserved option id 0; rename the component",
+                comp.id
+            )));
+        }
+        if let Some(prev) = used_option_ids.insert(option_id, comp.id.clone()) {
+            return Err(FormatError::Build(format!(
+                "components[{}]: option id collides with component `{}`; rename one of them",
+                comp.id, prev
+            )));
+        }
+        for f in &comp.files {
+            let norm = normalize_relative(f).ok_or_else(|| {
+                FormatError::Manifest(format!(
+                    "components[{0}].files: `{f}` is not a safe relative path",
+                    comp.id
+                ))
+            })?;
+            if !payload
+                .files
+                .iter()
+                .any(|p| crate::paths::collision_key(&p.path) == crate::paths::collision_key(&norm))
+            {
+                return Err(FormatError::Build(format!(
+                    "components[{}].files: `{norm}` is not in the payload",
+                    comp.id
+                )));
+            }
+            component_of.insert(
+                crate::paths::collision_key(&norm),
+                (option_id, comp.default_on, comp.name.clone()),
+            );
+        }
+    }
     for file in &files {
+        let (option_id, option_label, mut flags) =
+            match component_of.get(&crate::paths::collision_key(&file.path)) {
+                Some((id, on, label)) => {
+                    let mut f = op_flags::OVERWRITE;
+                    if *on {
+                        f |= op_flags::WRITEFILE_DEFAULT_ON;
+                    }
+                    (*id, label.clone(), f)
+                }
+                None => (0, String::new(), op_flags::OVERWRITE),
+            };
+        if option_id == 0 {
+            flags = op_flags::OVERWRITE;
+        }
         ops.push(Op::with_flags(
-            op_flags::OVERWRITE,
+            flags,
             OpKind::WriteFile {
                 file_id: file.file_id,
                 path: file.path.clone(),
                 attrs: file.attrs,
+                option_id,
+                option_label,
             },
         ));
     }
@@ -816,6 +1028,23 @@ pub fn compile(
             .ok_or_else(|| FormatError::Manifest("install.launch: invalid relative path".into()))?
     };
 
+    // Drag style windows are DMG-sized: an explicit `[ui] drag_window` wins,
+    // otherwise the preset-default 900x560 becomes the 640x480 runtime
+    // minimum — unless the author set `[layout] window` in the theme.
+    let mut theme = project.theme.clone();
+    if manifest.ui.style == UiStyleName::Drag {
+        if manifest.ui.drag_window.len() == 2 {
+            theme.layout.window_width = manifest.ui.drag_window[0];
+            theme.layout.window_height = manifest.ui.drag_window[1];
+        } else if !project.theme_window_explicit
+            && theme.layout.window_width == 900
+            && theme.layout.window_height == 560
+        {
+            theme.layout.window_width = 640;
+            theme.layout.window_height = 480;
+        }
+    }
+
     let plan = Plan {
         flags: 0,
         meta: Meta {
@@ -833,17 +1062,24 @@ pub fn compile(
             help_url: manifest.app.help_url.clone(),
             min_windows_build: manifest.preflight.min_windows_build.unwrap_or(0),
             license_text: project.license_text.clone(),
-            install_size: files
-                .iter()
-                .map(|f| match &f.source {
+            ui_style: match manifest.ui.style {
+                UiStyleName::Windows => ui_style::WINDOWS,
+                UiStyleName::Pkg => ui_style::PKG,
+                UiStyleName::Drag => ui_style::DRAG,
+            },
+            install_size: files.iter().try_fold(0u64, |acc, f| {
+                let size = match &f.source {
                     EntrySource::Payload { size, .. } => *size,
                     EntrySource::Uninstaller => 0,
+                };
+                acc.checked_add(size).ok_or_else(|| {
+                    FormatError::Build("install_size: payload total overflows u64".into())
                 })
-                .sum(),
+            })?,
         },
         ops,
         scenes: build_scenes(project)?,
-        theme: project.theme.clone(),
+        theme,
         locales: project.locales.clone(),
         slices,
     };
@@ -958,6 +1194,174 @@ pub(crate) mod tests {
         assert_eq!(welcome.elements[1].props.action, Some(action::CANCEL));
     }
 
+    fn styled_project(style: &str, extra: &str) -> (tempfile::TempDir, LoadedProject, PayloadScan) {
+        let dir = make_project();
+        let manifest = dir.path().join("xwi.toml");
+        let mut text = std::fs::read_to_string(&manifest).unwrap();
+        text = text.replace("[ui]", &format!("[ui]\nstyle = \"{style}\""));
+        text.push_str(extra);
+        std::fs::write(&manifest, text).unwrap();
+        let project = load_project(&manifest).unwrap();
+        let payload = scan_payload(&project.payload_dir()).unwrap();
+        (dir, project, payload)
+    }
+
+    #[test]
+    fn pkg_style_builds_rail_flow_with_customize_and_component_ops() {
+        let (_dir, project, payload) = styled_project(
+            "pkg",
+            "\n[[components]]\nid = \"extras\"\nname = \"Extras\"\nfiles = [\"docs/readme.txt\", \"docs/deep/notes.txt\"]\ndefault_on = false\n",
+        );
+        let compiled = compile(&project, &payload, true, Vec::new()).unwrap();
+        assert_eq!(compiled.plan.meta.ui_style, ui_style::PKG);
+        let ids: Vec<u16> = compiled.plan.scenes.iter().map(|s| s.id).collect();
+        assert_eq!(ids, vec![1, 3, 10, 4, 5, 8]);
+        let welcome = compiled.plan.scenes.iter().find(|s| s.id == 1).unwrap();
+        assert_eq!(welcome.layout, layout::RAIL);
+        let destination = compiled.plan.scenes.iter().find(|s| s.id == 3).unwrap();
+        assert_eq!(destination.layout, layout::RAIL);
+        assert!(destination
+            .elements
+            .iter()
+            .any(|e| e.props.text_id == Some(string_id(keys::PKG_DESTINATION_TITLE))));
+        assert!(!destination
+            .elements
+            .iter()
+            .any(|e| e.props.action == Some(action::INSTALL)));
+        // Component files carry the toggle id/label and, with
+        // default_on = false, no WRITEFILE_DEFAULT_ON flag.
+        let mut gated = 0;
+        for op in &compiled.plan.ops {
+            if let OpKind::WriteFile {
+                path,
+                option_id,
+                option_label,
+                ..
+            } = &op.kind
+            {
+                if *option_id != 0 {
+                    gated += 1;
+                    assert_eq!(option_label, "Extras");
+                    assert_eq!(op.flags & op_flags::WRITEFILE_DEFAULT_ON, 0);
+                    assert_ne!(op.flags & op_flags::OVERWRITE, 0);
+                } else {
+                    assert!(option_label.is_empty(), "{path}");
+                }
+            }
+        }
+        assert_eq!(gated, 2);
+    }
+
+    #[test]
+    fn drag_style_builds_drag_scene_first() {
+        let (_dir, project, payload) = styled_project("drag", "");
+        let compiled = compile(&project, &payload, true, Vec::new()).unwrap();
+        assert_eq!(compiled.plan.meta.ui_style, ui_style::DRAG);
+        let ids: Vec<u16> = compiled.plan.scenes.iter().map(|s| s.id).collect();
+        assert_eq!(ids, vec![11, 4, 5, 8]);
+        let drag = &compiled.plan.scenes[0];
+        assert!(drag
+            .elements
+            .iter()
+            .any(|e| e.props.action == Some(action::INSTALL)));
+    }
+
+    #[test]
+    fn drag_style_defaults_to_dmg_window_unless_theme_sets_one() {
+        // Preset default 900x560 -> 640x480 for drag.
+        let (_dir, project, payload) = styled_project("drag", "");
+        let compiled = compile(&project, &payload, true, Vec::new()).unwrap();
+        assert_eq!(compiled.plan.theme.layout.window_width, 640);
+        assert_eq!(compiled.plan.theme.layout.window_height, 480);
+
+        // Explicit [ui] drag_window wins over the default.
+        let dir = make_project();
+        let manifest = dir.path().join("xwi.toml");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        std::fs::write(
+            &manifest,
+            text.replace(
+                "[ui]",
+                "[ui]\nstyle = \"drag\"\ndrag_window = [800, 600]",
+            ),
+        )
+        .unwrap();
+        let project = load_project(&manifest).unwrap();
+        let payload = scan_payload(&project.payload_dir()).unwrap();
+        let compiled = compile(&project, &payload, true, Vec::new()).unwrap();
+        assert_eq!(compiled.plan.theme.layout.window_width, 800);
+        assert_eq!(compiled.plan.theme.layout.window_height, 600);
+
+        // An explicit theme [layout] window is preserved.
+        let dir = make_project();
+        std::fs::write(
+            dir.path().join("theme.toml"),
+            "preset = \"neutral\"\n[layout]\nwindow = [900, 560]\n",
+        )
+        .unwrap();
+        let manifest = dir.path().join("xwi.toml");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        std::fs::write(&manifest, text.replace("[ui]", "[ui]\nstyle = \"drag\"")).unwrap();
+        let project = load_project(&manifest).unwrap();
+        assert!(project.theme_window_explicit);
+        let payload = scan_payload(&project.payload_dir()).unwrap();
+        let compiled = compile(&project, &payload, true, Vec::new()).unwrap();
+        assert_eq!(compiled.plan.theme.layout.window_width, 900);
+        assert_eq!(compiled.plan.theme.layout.window_height, 560);
+    }
+
+    #[test]
+    fn style_scoped_validation_rejects_invalid_drag_and_component_combos() {
+        // drag_window is drag-style only.
+        let dir = make_project();
+        let manifest = dir.path().join("xwi.toml");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        std::fs::write(&manifest, text.replace("[ui]", "[ui]\ndrag_window = [700, 500]")).unwrap();
+        let err = load_project(&manifest).unwrap_err();
+        assert!(err.to_string().contains("drag_window"), "{err}");
+
+        // Scene 1/3 overrides are rejected up front in drag style.
+        let dir = make_project();
+        let manifest = dir.path().join("xwi.toml");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        std::fs::write(
+            &manifest,
+            text.replace("[ui]", "[ui]\nstyle = \"drag\"")
+                + "\n[scenes.\"1\"]\nlayout = \"centered\"\n",
+        )
+        .unwrap();
+        let err = load_project(&manifest).unwrap_err();
+        assert!(err.to_string().contains("drag style"), "{err}");
+
+        // default_on = false components are unrecoverable outside pkg style.
+        let (_dir, project, payload) = styled_project(
+            "drag",
+            "\n[[components]]\nid = \"extras\"\nname = \"Extras\"\nfiles = [\"docs/readme.txt\"]\ndefault_on = false\n",
+        );
+        let err = compile(&project, &payload, true, Vec::new()).unwrap_err();
+        assert!(err.to_string().contains("pkg"), "{err}");
+    }
+
+    #[test]
+    fn pkg_destination_omits_install_now_detail() {
+        let (_dir, project, payload) = styled_project("pkg", "");
+        let compiled = compile(&project, &payload, true, Vec::new()).unwrap();
+        let destination = compiled.plan.scenes.iter().find(|s| s.id == 3).unwrap();
+        assert!(!destination.elements.iter().any(|e| {
+            e.props.text_id == Some(string_id(keys::OPTIONS_BEFORE_INSTALL))
+        }));
+    }
+
+    #[test]
+    fn component_file_missing_from_payload_is_a_build_error() {
+        let (_dir, project, payload) = styled_project(
+            "pkg",
+            "\n[[components]]\nid = \"extras\"\nname = \"Extras\"\nfiles = [\"nope.txt\"]\n",
+        );
+        let err = compile(&project, &payload, true, Vec::new()).unwrap_err();
+        assert!(err.to_string().contains("not in the payload"), "{err}");
+    }
+
     #[test]
     fn scene_overrides_reject_unknown_kinds_and_keys() {
         for (snippet, needle) in [
@@ -995,6 +1399,30 @@ pub(crate) mod tests {
             ),
             ("\n[scenes.\"9\"]\nlayout = \"split\"\n", "unknown scene id"),
             ("\n[scenes.\"2\"]\nlayout = \"split\"\n", "scene 2 requires [license]"),
+            (
+                "\n[scenes.\"1\"]\nelements = [{ kind = \"text\" }]\n",
+                "requires a locale key or a binding",
+            ),
+            (
+                "\n[scenes.\"1\"]\nelements = [{ kind = \"link\" }]\n",
+                "a `link` element requires a locale key",
+            ),
+            (
+                "\n[scenes.\"1\"]\nelements = [{ kind = \"progress\" }]\n",
+                "a `progress` element requires a binding",
+            ),
+            (
+                "\n[scenes.\"1\"]\nelements = [{ kind = \"button\", key = \"welcome.cancel\", bind = \"stage\" }]\n",
+                "binding is only valid on `text` or `progress`",
+            ),
+            (
+                "\n[scenes.\"1\"]\nelements = [{ kind = \"text\", key = \"welcome.title\", action = \"cancel\" }]\n",
+                "`action` is only valid on a `button` element",
+            ),
+            (
+                "\n[scenes.\"1\"]\nelements = [{ kind = \"button\", key = \"welcome.cancel\", style = \"eyebrow\" }]\n",
+                "`style` is only valid on a `text` element",
+            ),
         ] {
             let dir = make_project();
             let manifest = dir.path().join("xwi.toml");
@@ -1010,6 +1438,27 @@ pub(crate) mod tests {
             let text = err.to_string();
             assert!(text.contains(needle), "{snippet}: {text}");
         }
+    }
+
+    #[test]
+    fn scene_override_accepts_license_binding_on_text() {
+        let dir = make_project();
+        let manifest = dir.path().join("xwi.toml");
+        let mut text = std::fs::read_to_string(&manifest).unwrap();
+        text.push_str(
+            "\n[scenes.\"1\"]\nelements = [{ kind = \"text\", bind = \"license\" }]\n",
+        );
+        std::fs::write(&manifest, text).unwrap();
+        let project = load_project(&manifest).unwrap();
+        let payload = scan_payload(&project.payload_dir()).unwrap();
+        let compiled = compile(&project, &payload, true, Vec::new()).unwrap();
+        let welcome = compiled
+            .plan
+            .scenes
+            .iter()
+            .find(|s| s.id == scene_id::WELCOME)
+            .unwrap();
+        assert_eq!(welcome.elements[0].props.bind, Some(bind::LICENSE));
     }
 
     #[test]

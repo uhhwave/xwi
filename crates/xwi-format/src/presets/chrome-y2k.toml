@@ -1,0 +1,61 @@
+# Y2K brushed metal (VAIO / Winamp 3 / hardware control panels):
+# a full-width metal band, beveled edges and condensed technical display type.
+[palette]
+paper = "#CFD6DF"
+surface = "#F2F5F8"
+raised = "#B6C0CC"
+ink = "#17202B"
+muted = "#495565"
+line = "#8E9AA8"
+brand = "#1F5FC4"
+good = "#176B45"
+bad = "#B42318"
+on_brand = "#FFFFFF"
+
+[color]
+bg = "{palette.paper}"
+surface = "{palette.surface}"
+surface_alt = "{palette.raised}"
+text = "{palette.ink}"
+muted = "{palette.muted}"
+accent = "{palette.brand}"
+border = "{palette.line}"
+success = "{palette.good}"
+danger = "{palette.bad}"
+on_accent = "{palette.on_brand}"
+
+[type]
+display_scale = 1.12
+body_scale = 0.96
+caption_scale = 0.95
+weight_display = 700
+weight_body = 400
+
+[space]
+base = 7.0
+scale = 0.92
+
+[shape]
+control = 3
+card = 6
+
+[motion]
+enter_ms = 150
+exit_ms = 90
+curve = "ease-out"
+spring_stiffness = 200.0
+spring_damping = 30.0
+
+[chrome]
+backdrop = "gradient"
+corner = "round"
+
+[layout]
+density = "compact"
+
+[design]
+composition = "band"
+material = "chrome"
+type_voice = "condensed"
+min_install_ms = 1300
+min_stage_ms = 300

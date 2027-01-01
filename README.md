@@ -158,10 +158,10 @@ pwsh -NoProfile -File scripts\visual-regression.ps1 -Update   # rewrite PNG base
 and `unins000.dat` readers (`cargo +nightly fuzz run plan` from that folder).
 The hardening integration tests in `crates/xwi-format/tests/hardening.rs`
 cover random/truncated inputs, unsafe paths and `Restore` round trips without a
-nightly toolchain. Visual baselines live in `specs/visual/baselines/` (24 PNGs:
-three presets across scenes plus 144/192 DPI, minimum size, high contrast,
-reduced motion and the built-in uninstaller scenes); CI runs the same script
-on `windows-latest`.
+nightly toolchain. Visual baselines live in `specs/visual/baselines/` (118 PNGs: all 13 presets
+across scenes plus 144/192 DPI, minimum size, high contrast, reduced motion,
+the built-in uninstaller scenes, the macOS-feel `pkg`/`drag` scenes, and
+curated design directions); CI runs the same script on `windows-latest`.
 
 Studio usage, environment variables and its WebView2 carve-out are documented
 in [`studio/README.md`](studio/README.md).

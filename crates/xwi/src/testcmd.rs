@@ -241,6 +241,74 @@ fn run_case(
         )));
     }
 
+    // ---- Repair silently: damage files, then --repair must restore them --
+    if !payload.files.is_empty() {
+        let first = &payload.files[0];
+        let first_dest = install_dir.join(first.path.replace('/', "\\"));
+        std::fs::remove_file(&first_dest).map_err(|e| {
+            assert_fail(format!("{label}: cannot damage {} for repair check: {e}", first.path))
+        })?;
+        let mut damaged: Vec<String> = vec![first.path.clone()];
+        if let Some(second) = payload.files.get(1) {
+            let second_dest = install_dir.join(second.path.replace('/', "\\"));
+            std::fs::write(&second_dest, b"corrupted-bytes")
+                .map_err(|e| assert_fail(format!("{label}: cannot corrupt {}: {e}", second.path)))?;
+            damaged.push(second.path.clone());
+        }
+        let repair_log = temp.join(format!("{label}-repair.log"));
+        let mut repair_cmd = Command::new(setup);
+        repair_cmd.arg("--repair").arg("/S").arg("--root").arg(&root);
+        if all_users {
+            repair_cmd.arg("/ALLUSERS");
+        }
+        repair_cmd.arg(format!("/LOG={}", repair_log.display()));
+        let repair_out = repair_cmd
+            .output()
+            .map_err(|e| assert_fail(format!("{label}: cannot start repair: {e}")))?;
+        if !repair_out.status.success() {
+            return Err(assert_fail(format!(
+                "{label}: repair exited with {:?}\nlog: {}",
+                repair_out.status.code(),
+                read_log_preview(&repair_log)
+            )));
+        }
+        for path in &damaged {
+            let dest = install_dir.join(path.replace('/', "\\"));
+            let restored = std::fs::read(&dest).map_err(|e| {
+                assert_fail(format!("{label}: repaired file `{path}` missing: {e}"))
+            })?;
+            let expected = std::fs::read(
+                &payload
+                    .files
+                    .iter()
+                    .find(|f| &f.path == path)
+                    .expect("damaged path is a payload file")
+                    .abs_path,
+            )
+            .map_err(|e| assert_fail(format!("{label}: reading payload `{path}`: {e}")))?;
+            if restored != expected {
+                return Err(assert_fail(format!(
+                    "{label}: repair did not restore `{path}`"
+                )));
+            }
+        }
+        fn has_backup(dir: &Path) -> bool {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return false;
+            };
+            entries.flatten().any(|e| {
+                let name = e.file_name().to_string_lossy().to_string();
+                name.contains(".xwi-bak-")
+                    || (e.path().is_dir() && has_backup(&e.path()))
+            })
+        }
+        if has_backup(&install_dir) {
+            return Err(artifacts_fail(format!(
+                "{label}: repair left .xwi-bak backups behind"
+            )));
+        }
+    }
+
     // ---- Uninstall silently from the sandbox ------------------------------
     let uninstaller = install_dir.join("unins000.exe");
     let mut uninstall_cmd = Command::new(&uninstaller);
@@ -1423,6 +1491,180 @@ fn license_tests(manifest_path: &Path, stub: &Path, temp: &Path) -> CliResult<()
     Ok(())
 }
 
+/// macOS-feel styles: pkg component gating (silent honors default_on) and
+/// drag-style silent install/uninstall, plus a11y probes for scenes 10/11.
+fn mac_modes_tests(manifest_path: &Path, stub: &Path, temp: &Path) -> CliResult<()> {
+    let fixture_dir = manifest_path
+        .parent()
+        .ok_or_else(|| assert_fail("mac-modes: manifest has no parent directory"))?;
+    let base_toml = std::fs::read_to_string(manifest_path)
+        .map_err(|e| assert_fail(format!("mac-modes: reading manifest: {e}")))?;
+    let app_id = load_project(manifest_path).map_err(map_format)?.manifest.app.id;
+
+    let build_variant = |label: &str, style: &str, extra: &str| -> CliResult<std::path::PathBuf> {
+        let dir = temp.join(format!("mac-{label}-proj"));
+        copy_dir_recursive(fixture_dir, &dir)
+            .map_err(|e| assert_fail(format!("mac {label}: copying fixture: {e}")))?;
+        // The fixture's per-scene overrides target the windows scene set
+        // (scenes 1/3 do not exist in drag style); strip them for mac builds.
+        let stripped = match (base_toml.find("\n[scenes."), base_toml.find("\n[[shortcuts]]")) {
+            (Some(start), Some(end)) if start < end => {
+                format!("{}{}", &base_toml[..start], &base_toml[end..])
+            }
+            _ => base_toml.clone(),
+        };
+        let toml = stripped.replace("[ui]", &format!("[ui]\nstyle = \"{style}\""));
+        std::fs::write(dir.join("xwi.toml"), format!("{toml}\n{extra}\n"))
+            .map_err(|e| assert_fail(format!("mac {label}: writing manifest: {e}")))?;
+        let out = dir.join("out");
+        let args = BuildArgs {
+            stub: Some(stub.to_path_buf()),
+            sign: None,
+            no_sign: true,
+            single: true,
+            sliced: false,
+            slice_size: None,
+            out: Some(out.clone()),
+            zstd_level: Some(3),
+            update_url: None,
+            update_manifest: None,
+        };
+        crate::build::run(&dir.join("xwi.toml"), &args)
+            .map_err(|e| assert_fail(format!("mac {label}: build failed: {}", e.message)))?;
+        std::fs::read_dir(&out)
+            .map_err(|e| assert_fail(format!("mac {label}: reading out: {e}")))?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .find(|p| p.extension().is_some_and(|e| e == "exe"))
+            .ok_or_else(|| assert_fail(format!("mac {label}: no setup exe")))
+    };
+
+    let silent_install = |label: &str, setup: &Path, root: &Path| -> CliResult<()> {
+        std::fs::create_dir_all(root)
+            .map_err(|e| assert_fail(format!("mac {label}: creating root: {e}")))?;
+        let log = temp.join(format!("mac-{label}.log"));
+        let out = Command::new(setup)
+            .args(["/S", "--root"])
+            .arg(root)
+            .arg(format!("/LOG={}", log.display()))
+            .output()
+            .map_err(|e| assert_fail(format!("mac {label}: install launch: {e}")))?;
+        if !out.status.success() {
+            return Err(assert_fail(format!(
+                "mac {label}: silent install failed: {}\nlog: {}",
+                out.status.code().map(|c| c.to_string()).unwrap_or_default(),
+                read_log_preview(&log)
+            )));
+        }
+        Ok(())
+    };
+
+    let silent_uninstall = |label: &str, root: &Path| -> CliResult<()> {
+        let uninstaller = root.join("install").join("unins000.exe");
+        let out = Command::new(&uninstaller)
+            .args(["/S", "--root"])
+            .arg(root)
+            .arg("--no-shell")
+            .output()
+            .map_err(|e| assert_fail(format!("mac {label}: uninstall launch: {e}")))?;
+        if !out.status.success() {
+            return Err(assert_fail(format!("mac {label}: uninstall failed")));
+        }
+        let deadline = Instant::now() + SELF_DELETE_WAIT;
+        while root.join("install").exists() || sandbox_registry(root, &app_id).is_some() {
+            if Instant::now() >= deadline {
+                return Err(assert_fail(format!(
+                    "mac {label}: uninstall left artifacts behind"
+                )));
+            }
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        Ok(())
+    };
+
+    // pkg: component with default_on = false installs nothing from docs/,
+    // everything else installs; the Customize scene exposes the toggle.
+    {
+        let setup = build_variant(
+            "pkg",
+            "pkg",
+            "[[components]]\nid = \"extras\"\nname = \"Extras & docs\"\nfiles = [\"docs/readme.txt\", \"docs/deep/notes.txt\"]\ndefault_on = false\n",
+        )?;
+        let probe = temp.join("mac-pkg-a11y.txt");
+        let out = Command::new(&setup)
+            .args(["--screen", "10", "--a11y-probe"])
+            .arg(&probe)
+            .output()
+            .map_err(|e| assert_fail(format!("mac pkg: a11y probe: {e}")))?;
+        if !out.status.success() {
+            return Err(assert_fail("mac pkg: a11y probe exited with failure"));
+        }
+        let text = std::fs::read_to_string(&probe)
+            .map_err(|e| assert_fail(format!("mac pkg: reading probe: {e}")))?;
+        if !text.contains("Extras & docs") {
+            return Err(assert_fail(format!(
+                "mac pkg: Customize scene is missing the component toggle:\n{text}"
+            )));
+        }
+        let root = temp.join("mac-root-pkg");
+        silent_install("pkg", &setup, &root)?;
+        let install = root.join("install");
+        for present in ["AcmeStudio.exe", "bin/tool.dll", "unins000.exe"] {
+            if !install.join(present.replace('/', "\\")).is_file() {
+                return Err(assert_fail(format!(
+                    "mac pkg: `{present}` was not installed"
+                )));
+            }
+        }
+        for absent in ["docs/readme.txt", "docs/deep/notes.txt"] {
+            if install.join(absent.replace('/', "\\")).exists() {
+                return Err(assert_fail(format!(
+                    "mac pkg: component file `{absent}` installed despite default_on = false"
+                )));
+            }
+        }
+        silent_uninstall("pkg", &root)?;
+    }
+
+    // drag: silent install is a normal full install; scene 11 exposes the
+    // folder target and the Install fallback to the accessibility probe.
+    {
+        let setup = build_variant("drag", "drag", "")?;
+        let probe = temp.join("mac-drag-a11y.txt");
+        let out = Command::new(&setup)
+            .args(["--screen", "11", "--a11y-probe"])
+            .arg(&probe)
+            .output()
+            .map_err(|e| assert_fail(format!("mac drag: a11y probe: {e}")))?;
+        if !out.status.success() {
+            return Err(assert_fail("mac drag: a11y probe exited with failure"));
+        }
+        let text = std::fs::read_to_string(&probe)
+            .map_err(|e| assert_fail(format!("mac drag: reading probe: {e}")))?;
+        if !text.contains("Drag here to install") {
+            return Err(assert_fail(format!(
+                "mac drag: drag scene is missing the folder target:\n{text}"
+            )));
+        }
+        let root = temp.join("mac-root-drag");
+        silent_install("drag", &setup, &root)?;
+        let install = root.join("install");
+        for present in [
+            "AcmeStudio.exe",
+            "bin/tool.dll",
+            "docs/readme.txt",
+            "docs/deep/notes.txt",
+        ] {
+            if !install.join(present.replace('/', "\\")).is_file() {
+                return Err(assert_fail(format!(
+                    "mac drag: `{present}` was not installed"
+                )));
+            }
+        }
+        silent_uninstall("drag", &root)?;
+    }
+    Ok(())
+}
+
 /// v1.3 B1 check: update.json generation and the Finish check-and-link button.
 fn update_feed_tests(manifest_path: &Path, stub: &Path, temp: &Path) -> CliResult<()> {
     let fixture_dir = manifest_path
@@ -1636,6 +1878,16 @@ pub fn run(manifest_path: &Path, _sandbox: bool, keep: bool, matrix: bool) -> Cl
     if code == 0 {
         match license_tests(manifest_path, &stub, &temp) {
             Ok(()) => println!("PASS  xwi test license"),
+            Err(e) => {
+                eprintln!("xwi: error: {}", e.message);
+                code = e.code;
+            }
+        }
+    }
+
+    if code == 0 {
+        match mac_modes_tests(manifest_path, &stub, &temp) {
+            Ok(()) => println!("PASS  xwi test mac-modes"),
             Err(e) => {
                 eprintln!("xwi: error: {}", e.message);
                 code = e.code;

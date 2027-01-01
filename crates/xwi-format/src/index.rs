@@ -119,7 +119,7 @@ fn decode_index_impl(bytes: &[u8], require_position: bool) -> Result<Vec<IndexEn
     }
     // Each entry is at least 4 + 4 + 8 + 32 + 2 + 8 + 8 + 4 = 70 bytes; reject
     // absurd counts before allocating.
-    if count > r.remaining() / 70 + 1 {
+    if count > r.remaining() / 70 {
         return Err(FormatError::Truncated {
             offset: r.pos(),
             needed: count.saturating_mul(70).saturating_sub(r.remaining()),
